@@ -1,0 +1,4 @@
+67b2c6045e7f69826b8022ac13d274d1b675d7e935810c06258a9de76fb09fa6  openwrt-ramips-mt7621-xiaomi_redmi-router-ac2100-squashfs-kernel1.bin
+a0f1a4e9049ed6ace01c4bae69169942b508852a28485a40a58871bd689351b4  openwrt-ramips-mt7621-xiaomi_redmi-router-ac2100-squashfs-rootfs0.bin
+6f8aaa9bba57b03a70dce7700999875d6c59060a0aa8454d1bb9667bf8dcc70e  openwrt-ramips-mt7621-xiaomi_redmi-router-ac2100-squashfs-sysupgrade.bin
+177d5e1d3dce8fdb99f5e67d9ad7025bc0addb3a45bae864dd5d4f712cd03182  openwrt-ramips-mt7621-xiaomi_redmi-router-ac2100.manifest
