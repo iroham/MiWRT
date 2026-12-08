@@ -125,7 +125,8 @@ jobs:
         run: |
           cd owrt
           cp ../repo/patches/*.patch target/linux/qualcommbe/patches-6.18/
-          # ath12k lives in the mac80211 package, not in the kernel tree
+          # ath11k and ath12k live in the mac80211 package, not in the kernel tree
+          cp ../repo/patches/mac80211-ath11k/*.patch package/kernel/mac80211/patches/ath11k/
           cp ../repo/patches/mac80211-ath12k/*.patch package/kernel/mac80211/patches/ath12k/
           cp ../repo/patches/mac80211-subsys/*.patch package/kernel/mac80211/patches/subsys/
           for p in ../repo/patches/tree/*.patch; do

@@ -2,12 +2,12 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=kmod-amneziawg
-PKG_VERSION:=2026.09.06
+PKG_VERSION:=2026.11.13
 PKG_RELEASE:=1
-AWG_SHA:=4569c4c67f3a57414969260cafbbd04694fbaae0
+AWG_SHA:=63ed35de3d3f135b17e8eae0b84949e7700303be
 PKG_SOURCE:=amneziawg-linux-kernel-module-$(AWG_SHA).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/amnezia-vpn/amneziawg-linux-kernel-module/tar.gz/$(AWG_SHA)?
-PKG_HASH:=6d7608935adbcdd4c6e9fed705951e2ee85311ac212a8e8f1274abcf9b06f83e
+PKG_HASH:=e5c598f9dcfc8815a2fcce2a3557ae46456df2bcfd894287e0871f1220fbbd89
 PKG_BUILD_DIR:=$(KERNEL_BUILD_DIR)/amneziawg-linux-kernel-module-$(AWG_SHA)
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=MiWRT
