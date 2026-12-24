@@ -8,12 +8,15 @@
 # Usage:
 #   be7000-extroot status
 #   be7000-extroot list
-#   be7000-extroot use <device> [--yes] [--reboot]
+#   be7000-extroot use <device> [--expect <id>] [--yes] [--reboot]
+#       <id> is the one "list --json" gives for the disk: names like /dev/sda
+#       move when disks are plugged in and out, the id stays with the disk
 #   be7000-extroot revert [--yes] [--reboot]
 
 set -e
 
 LABEL=be7000_overlay
+SYS="${BE7000_SYS:-/sys}"
 MNT=/tmp/extroot.$$
 
 . /lib/functions/be7000-factory-reset-guard.sh
@@ -156,6 +159,43 @@ parent_busy() {
 	return 1
 }
 
+# What this disk or partition is, in 16 digits: its size, place on the disk,
+# maker, model, serial number, the USB port it is in and the filesystem on it.
+# Another disk that took over the name has another id, and so has the same disk
+# after it was partitioned or formatted. Empty when the node is gone.
+# $1 device
+disk_id() {
+	local name sys disk up serial=""
+	name="$(basename "$1")"
+	sys="$(readlink -f "$SYS/class/block/$name" 2>/dev/null)" || return 0
+	[ -n "$sys" ] && [ -r "$sys/size" ] || return 0
+	disk="$sys"
+	[ -e "$sys/partition" ] && disk="${sys%/*}"
+	up="$disk"
+	while [ "${#up}" -gt "${#SYS}" ]; do
+		[ -r "$up/serial" ] && { serial="$(cat "$up/serial")"; break; }
+		up="${up%/*}"
+	done
+	{
+		cat "$sys/size" "$sys/start" "$disk/size" "$disk/device/vendor" "$disk/device/model" \
+			"$disk/device/name" "$disk/device/cid" 2>/dev/null || true
+		echo "serial $serial"
+		# up to the USB port: what follows is numbered anew at each plug-in
+		echo "port ${disk%%/host[0-9]*}"
+		block info 2>/dev/null | awk -v d="$1:" '$1 == d { sub(/^[^ ]* /, ""); print }' |
+			sed 's/ *MOUNT="[^"]*"//'
+	} | md5sum | cut -c1-16
+}
+
+# The box around the logical partitions of an old partition table shows up as a
+# node of 1 KB. It holds no data itself, and writing to it destroys the table.
+# $1 device
+too_small() {
+	local n
+	n="$(cat "$SYS/class/block/$(basename "$1")/size" 2>/dev/null)"
+	[ -n "$n" ] && [ "$n" -le 2048 ] 2>/dev/null
+}
+
 cmd_status() {
 	local dev
 	dev="$(current_overlay_device)"
@@ -180,6 +220,7 @@ cmd_list() {
 	local found=0 d name size model
 	for d in /dev/sd[a-z] /dev/sd[a-z][0-9]* /dev/mmcblk[0-9]p[0-9]*; do
 		[ -b "$d" ] || continue
+		too_small "$d" && continue
 		name="$(basename "$d")"
 		size="$(awk -v n="$name" '$4 == n { printf "%.1f GB", $3/1024/1024 }' /proc/partitions)"
 		model=""
@@ -204,6 +245,7 @@ cmd_list_json() {
 	printf '['
 	for d in /dev/sd[a-z] /dev/sd[a-z][0-9]* /dev/mmcblk[0-9]p[0-9]*; do
 		[ -b "$d" ] || continue
+		too_small "$d" && continue
 		name="$(basename "$d")"
 		size="$(awk -v n="$name" '$4 == n { printf "%.0f", $3/1024 }' /proc/partitions)"
 		model=""
@@ -214,7 +256,7 @@ cmd_list_json() {
 		parent_busy "$d" && mounted=true
 		[ $first = 1 ] || printf ','
 		first=0
-		printf '{"device":"%s","size_mb":%s,"model":"%s","mounted":%s}' "$d" "${size:-0}" "$model" "$mounted"
+		printf '{"device":"%s","size_mb":%s,"model":"%s","mounted":%s,"id":"%s"}' "$d" "${size:-0}" "$model" "$mounted" "$(disk_id "$d")"
 	done
 	printf ']\n'
 }
@@ -232,9 +274,9 @@ cmd_status_json() {
 }
 
 cmd_use() {
-	local dev="$1" yes="$2" do_reboot="$3" uuid before
+	local dev="$1" yes="$2" do_reboot="$3" expect="$4" uuid before
 	be7000_factory_reset_pending && die "factory reset is pending; extroot changes are deferred"
-	[ -n "$dev" ] || die "usage: be7000-extroot use <device> [--yes] [--reboot]"
+	[ -n "$dev" ] || die "usage: be7000-extroot use <device> [--expect <id>] [--yes] [--reboot]"
 	[ -b "$dev" ] || die "$dev is not a block device"
 	dev_in_use "$dev" && die "$dev is mounted or used as swap, free it first"
 	children_busy "$dev" && die "partitions of $dev are mounted or used as swap, a whole disk in use cannot be formatted"
@@ -243,6 +285,7 @@ cmd_use() {
 	/dev/ubi*|/dev/mtd*) die "$dev is internal flash, not an external disk" ;;
 	esac
 	[ "$dev" = "$(current_overlay_device)" ] && die "$dev already carries /overlay"
+	too_small "$dev" && die "$dev is too small; it is probably the container of an extended partition, not a partition itself"
 
 	if [ "$yes" != 1 ]; then
 		echo "This erases everything on $dev and moves /overlay onto it."
@@ -260,6 +303,15 @@ cmd_use() {
 	before=/tmp/extroot-fstab-before.$$
 	cp /etc/config/fstab "$before" || die "cannot keep a copy of /etc/config/fstab, nothing was changed"
 
+	# the last moment to notice that this is not the disk that was chosen
+	if [ -n "$expect" ] && [ "$(disk_id "$dev")" != "$expect" ]; then
+		rm -f "$before"
+		die "$dev is not the disk that was chosen any more (a disk was plugged in, removed or changed). Nothing was erased; load the list again"
+	fi
+	if dev_in_use "$dev" || children_busy "$dev" || parent_busy "$dev"; then
+		rm -f "$before"
+		die "$dev came into use in the meantime. Nothing was erased"
+	fi
 	echo "Formatting $dev"
 	mkfs.ext4 -q -F -L "$LABEL" "$dev"
 
@@ -491,14 +543,20 @@ REBOOT=0
 ACTION="$1"
 [ $# -gt 0 ] && shift
 DEV=""
+EXPECT=""
+NEXT=""
 for a in "$@"; do
+	if [ "$NEXT" = expect ]; then EXPECT="$a"; NEXT=""; continue; fi
 	case "$a" in
+	--expect) NEXT=expect ;;
 	--yes) YES=1 ;;
 	--reboot) REBOOT=1 ;;
 	--json) ;;
 	*) DEV="$a" ;;
 	esac
 done
+# --expect with nothing behind it must not turn the check off
+[ -z "$NEXT" ] || die "--expect needs the id of the disk"
 
 JSON=0
 for a in "$@"; do [ "$a" = "--json" ] && JSON=1; done
@@ -506,11 +564,11 @@ for a in "$@"; do [ "$a" = "--json" ] && JSON=1; done
 case "$ACTION" in
 status) [ $JSON = 1 ] && cmd_status_json || cmd_status ;;
 list)   [ $JSON = 1 ] && cmd_list_json || cmd_list ;;
-use)    cmd_use "$DEV" "$YES" "$REBOOT" ;;
+use)    cmd_use "$DEV" "$YES" "$REBOOT" "$EXPECT" ;;
 revert) cmd_revert "$YES" "$REBOOT" ;;
 boot-sync) cmd_boot_sync ;;
 *)
-	echo "usage: be7000-extroot {status|list|use <device> [--yes] [--reboot]|revert [--yes] [--reboot]}"
+	echo "usage: be7000-extroot {status|list|use <device> [--expect <id>] [--yes] [--reboot]|revert [--yes] [--reboot]}"
 	exit 1
 	;;
 esac

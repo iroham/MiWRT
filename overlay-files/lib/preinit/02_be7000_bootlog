@@ -10,8 +10,9 @@
 # ten minutes. A boot that hangs in preinit still has a live kernel, so the
 # loop keeps going and the last copy shows the hung-task traces the kernel
 # prints after two minutes. /etc/init.d/be7000-bootlog takes another copy at
-# the end of boot. Kernel panics go to the neighbouring "crash" partition
-# through mtdoops, see the bootargs.
+# the end of boot. The text of a kernel panic is not saved: mtdoops (see the
+# bootargs) needs a flash driver that can write from a panic, and the SPI-NAND
+# driver of this board cannot.
 #
 # The copy carries everything that has been needed so far to tell a dead
 # board from a dead cable: dmesg, the kernel command line, the bootloader

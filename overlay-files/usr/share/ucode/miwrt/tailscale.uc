@@ -139,7 +139,7 @@ export function set_args(c) {
 		} catch (e) {}
 	}
 	let exitn = opt(c, 'exit_node', '');
-	if (!match(exitn, /^[A-Za-z0-9.:-]*$/)) exitn = '';
+	if (!match(exitn, /^[A-Za-z0-9.:-]*$/s)) exitn = '';
 	// Tailscale refuses to offer an exit node and use one at once, and then applies nothing at all
 	if (opt(c, 'advertise_exit', '0') == '1') exitn = '';
 	let args = [ '--accept-dns=false', `--advertise-routes=${join(',', lan)}`,
@@ -186,7 +186,7 @@ export function firewall(on, c) {
 export function set(b) {
 	if (!installed()) return 'Install Tailscale first.';
 	let c = cursor();
-	if ('exit_node' in b && !(b.exit_node == '' || match(b.exit_node ?? '', /^[A-Za-z0-9.:-]{1,100}$/))) return 'That exit node is not valid.';
+	if ('exit_node' in b && !(b.exit_node == '' || match(b.exit_node ?? '', /^[A-Za-z0-9.:-]{1,100}$/s))) return 'That exit node is not valid.';
 	let offer = 'advertise_exit' in b ? !!b.advertise_exit : opt(c, 'advertise_exit', '0') == '1';
 	let use = 'exit_node' in b ? length(b.exit_node ?? '') > 0 : length(opt(c, 'exit_node', '')) > 0;
 	if (offer && use) return 'The router cannot offer itself as an exit node and use another one at the same time. Switch one of them off.';
@@ -219,7 +219,7 @@ export function set(b) {
 export function login(b) {
 	if (!installed() || !enabled()) return 'Switch Tailscale on first.';
 	let key = trim(b?.auth_key ?? '');
-	if (length(key) && !match(key, /^tskey-[A-Za-z0-9_-]{10,200}$/)) return 'That does not look like a Tailscale auth key (tskey-…).';
+	if (length(key) && !match(key, /^tskey-[A-Za-z0-9_-]{10,200}$/s)) return 'That does not look like a Tailscale auth key (tskey-…).';
 	let f = '';
 	if (length(key)) {
 		mkdir(RUN);

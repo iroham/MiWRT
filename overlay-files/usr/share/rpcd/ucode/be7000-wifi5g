@@ -61,7 +61,7 @@ return {
 			args: { country: '' },
 			call: function(req) {
 				let cc = uc(req.args?.country ?? '');
-				if (!match(cc, /^[A-Z][A-Z]$/))
+				if (!match(cc, /^[A-Z][A-Z]$/s))
 					return { ok: false, output: 'country is two letters' };
 				// only the 5 GHz radios of the QCN9274: that is where the
 				// radio firmware drops Wi-Fi 7 for some countries

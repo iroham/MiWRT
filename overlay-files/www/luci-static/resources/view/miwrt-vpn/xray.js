@@ -90,11 +90,15 @@ return view.extend({
 				? _('Займёт около 8 МБ памяти настроек: программа хранится сжатой и распаковывается в оперативную память при запуске.')
 				: _('Займёт около 14 МБ флеш-памяти.')),
 			failed,
+			st.enabled ? E('div', { 'class': 'mv-err' }, _('VPN включён, но Xray не установлен (его могло удалить обновление). У устройств, которые идут через VPN, нет интернета, пока вы не установите Xray или не выключите VPN.')) : '',
 			e.blocker == 'storage' ? E('div', { 'class': 'mv-err' }, _('Не хватает свободного места. Освободите место в разделе Система, Программное обеспечение.')) : '',
 			E('div', { 'class': 'mv-act' }, [
 				e.blocker ? '' : mv.button(_('Установить Xray'), L.bind(function() {
 					return mv.act(mv.callInstall({})).then(L.bind(this.refresh, this));
-				}, this), 'primary')
+				}, this), 'primary'),
+				st.enabled ? mv.button(_('Выключить VPN'), L.bind(function() {
+					return mv.act(mv.callSet({ enabled: false })).then(L.bind(this.refresh, this));
+				}, this)) : ''
 			]),
 			E('div', { 'class': 'mv-note' }, _('Если роутер не может скачать пакет, его можно загрузить вручную в разделе Система, Программное обеспечение.'))
 		]);

@@ -7,7 +7,7 @@ const BKDIR = '/tmp/be7000-slot-backup';
 
 // a backup made by "be7000-slots backup", or one uploaded back for a restore
 function backup_file(f) {
-	return type(f) == 'string' && match(f, /^\/tmp\/be7000-slot-backup\/[A-Za-z0-9._-]+\.img\.gz$/) && stat(f)?.type == 'file';
+	return type(f) == 'string' && match(f, /^\/tmp\/be7000-slot-backup\/[A-Za-z0-9._-]+\.img\.gz$/s) && stat(f)?.type == 'file';
 }
 
 function meta_of(f) {

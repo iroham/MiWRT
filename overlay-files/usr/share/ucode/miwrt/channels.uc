@@ -34,7 +34,7 @@ function absdiff(a, b) {
 }
 
 export function width_of(htmode) {
-	let m = match(htmode ?? '', /^[A-Z]+([0-9]+)$/);
+	let m = match(htmode ?? '', /^[A-Z]+([0-9]+)$/s);
 	return m ? +m[1] : null;
 };
 
@@ -282,7 +282,7 @@ export function radios(country) {
 		if (!(r.band in [ '2g', '5g' ]) || r.radio != null) return;
 		let id = r['.name'], ifname = null;
 		for (let i in (up[id]?.interfaces ?? [])) if (i.ifname && phy_of[i.ifname] != null && !ifname) ifname = i.ifname;
-		let cur = match(r.channel ?? '', /^[0-9]+$/) ? +r.channel : 'auto';
+		let cur = match(r.channel ?? '', /^[0-9]+$/s) ? +r.channel : 'auto';
 		let o = { band: r.band, width: width_of(r.htmode), current: cur, freqs: null, mode: 'home', rules: null };
 		if (ifname) {
 			let phy = '' + phy_of[ifname];

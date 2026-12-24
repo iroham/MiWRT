@@ -1,7 +1,7 @@
 // MiWRT hub, second part: Wi-Fi settings, guest Wi-Fi, firmware, blocked threats, connection test, summaries.
 'use strict';
 
-import { readfile, writefile, stat, unlink } from 'fs';
+import { readfile, writefile, stat, unlink, lsdir } from 'fs';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
 import * as hub from 'miwrt.hub';
@@ -16,11 +16,35 @@ export function valid_ssid(s) {
 };
 
 export function valid_key(k) {
-	return type(k) == 'string' && length(k) >= 8 && length(k) <= 63 && match(k, /^[ -~]+$/) != null;
+	return type(k) == 'string' && length(k) >= 8 && length(k) <= 63 && match(k, /^[ -~]+$/s) != null;
 };
 
 function sid_ok(c, sid) {
-	return type(sid) == 'string' && match(sid, /^[A-Za-z0-9_]{1,40}$/) && c.get('wireless', sid) == 'wifi-iface';
+	return type(sid) == 'string' && match(sid, /^[A-Za-z0-9_]{1,40}$/s) && c.get('wireless', sid) == 'wifi-iface';
+}
+
+/* The 5 GHz modes of the BE7000 (be7000-5g-split) make and remove networks: in MLO, X and its copy
+   for the lower radio X_low are parked and X_mlo is on air. A schedule belongs to X and X_low, so
+   that it outlives a change of the mode. */
+
+/* The networks the schedule of this network is kept under. */
+function schedule_ids(c, sid) {
+	if (c.get('wireless', sid, 'be7000_mlo') != '1') return [ sid ];
+	let base = replace(sid, /_mlo$/s, '');
+	let ids = filter([ base, base + '_low' ], x => sid_ok(c, x));
+	return length(ids) ? ids : [ sid ];
+}
+
+/* The networks a schedule kept under this name switches now. */
+function schedule_targets(c, sid) {
+	if (sid_ok(c, sid)) {
+		if (c.get('wireless', sid, 'be7000_mlo_off') != '1') return [ sid ];
+		let mlo = replace(sid, /_low$/s, '') + '_mlo';
+		return sid_ok(c, mlo) ? [ mlo ] : [];
+	}
+	// a name from before the mode was changed
+	let base = match(sid, /^([A-Za-z0-9_]+)_mlo$/s)?.[1];
+	return base ? filter([ base, base + '_low' ], x => sid_ok(c, x)) : [];
 }
 
 // ---------- Wi-Fi ----------
@@ -35,14 +59,16 @@ export function wifi_list() {
 		push(radios, { id: r['.name'], band: BANDS[r.band] ?? r.band, channel: r.channel, width: r.htmode, country: r.country, enabled: r.disabled != '1' });
 	});
 	c.foreach('wireless', 'wifi-iface', w => {
-		if (w.mode != 'ap') return;
-		let radio = filter(radios, r => r.id == w.device)[0] ?? {};
+		// parked by the MLO mode: the MLO network made from it is the one on air
+		if (w.mode != 'ap' || w.be7000_mlo_off == '1') return;
+		let dev = type(w.device) == 'array' ? w.device[0] : w.device;
+		let radio = filter(radios, r => r.id == dev)[0] ?? {};
 		let clients = 0, l = live[w['.name']];
 		if (l?.ifname) clients = length(conn.call('iwinfo', 'assoclist', { device: l.ifname })?.results ?? []);
 		push(nets, { id: w['.name'], ssid: w.ssid, band: radio.band, network: NET_LABEL[w.network] ?? w.network, guest: w.network == 'guest',
 			enabled: w.disabled != '1' && radio.enabled !== false, hidden: w.hidden == '1',
 			security: w.encryption == 'none' ? 'Open' : (match(w.encryption ?? '', /sae/) ? (match(w.encryption, /mixed/) ? 'WPA2 / WPA3' : 'WPA3') : 'WPA2'),
-			clients, schedule: sched[w['.name']] ?? null, off_by_schedule: (w['.name'] in off) });
+			clients, schedule: sched[schedule_ids(c, w['.name'])[0]] ?? sched[w['.name']] ?? null, off_by_schedule: (w['.name'] in off) });
 	});
 	return { networks: nets, radios };
 };
@@ -80,13 +106,16 @@ export function wifi_update(sid, b) {
 		}
 		if (type(b.schedule) == 'object') {
 			let sc = b.schedule, days = sort(filter(type(sc.days) == 'array' ? sc.days : [], d => type(d) == 'int' && d >= 1 && d <= 7));
-			let tm = t => type(t) == 'string' && match(t, /^([01][0-9]|2[0-3]):[0-5][0-9]$/) != null;
+			let tm = t => type(t) == 'string' && match(t, /^([01][0-9]|2[0-3]):[0-5][0-9]$/s) != null;
 			if (sc.enabled && (!tm(sc.from) || !tm(sc.to) || sc.from == sc.to)) return 'Choose a start and an end time that differ.';
 			if (sc.enabled && !length(days)) return 'Choose at least one day.';
 			let st = hub.load(ETC + '/settings.json', {});
 			st.wifi_schedule = st.wifi_schedule ?? {};
-			if (sc.enabled) st.wifi_schedule[sid] = { enabled: true, from: sc.from, to: sc.to, days };
-			else delete st.wifi_schedule[sid];
+			delete st.wifi_schedule[sid];
+			for (let id in schedule_ids(c, sid)) {
+				if (sc.enabled) st.wifi_schedule[id] = { enabled: true, from: sc.from, to: sc.to, days };
+				else delete st.wifi_schedule[id];
+			}
 			hub.save(ETC + '/settings.json', st);
 		}
 		if (!changed) return null;
@@ -177,7 +206,7 @@ export function guest_create(c, conn, ssid, key) {
 	let n = 0;
 	c.foreach('wireless', 'wifi-device', r => {
 		let sid = 'miwrt_guest_' + r['.name'];
-		if (!match(sid, /^[A-Za-z0-9_]+$/)) return;
+		if (!match(sid, /^[A-Za-z0-9_]+$/s)) return;
 		c.set('wireless', sid, 'wifi-iface');
 		c.set('wireless', sid, 'device', r['.name']);
 		c.set('wireless', sid, 'mode', 'ap');
@@ -257,7 +286,7 @@ export function iot_create(c, conn, o) {
 	c.foreach('wireless', 'wifi-device', r => {
 		if (!o.all_bands && r.band != '2g') return;
 		let sid = 'miwrt_iot_' + r['.name'];
-		if (!match(sid, /^[A-Za-z0-9_]+$/)) return;
+		if (!match(sid, /^[A-Za-z0-9_]+$/s)) return;
 		c.set('wireless', sid, 'wifi-iface');
 		c.set('wireless', sid, 'device', r['.name']);
 		c.set('wireless', sid, 'mode', 'ap');
@@ -299,7 +328,8 @@ export function guest_set(b) {
 			if (w.network != 'guest' || !match(w['.name'], /^miwrt_guest_/)) return;
 			c.set('wireless', w['.name'], 'ssid', ssid);
 			c.set('wireless', w['.name'], 'key', key);
-			c.set('wireless', w['.name'], 'disabled', b.on ? '0' : '1');
+			// parked by the MLO mode: stays off, the MLO network made from it is on air
+			if (w.be7000_mlo_off != '1') c.set('wireless', w['.name'], 'disabled', b.on ? '0' : '1');
 		});
 		for (let cfg in [ 'network', 'dhcp', 'firewall', 'wireless' ]) c.commit(cfg);
 
@@ -361,7 +391,7 @@ export function threats() {
 // ---------- connection test ----------
 
 function ping(host, v6) {
-	if (!match(host, /^[0-9a-fA-F:.]+$/)) return null;
+	if (!match(host, /^[0-9a-fA-F:.]+$/s)) return null;
 	let m = match(hub.run(`ping ${v6 ? '-6' : '-4'} -c 2 -W 2 ${host} 2>/dev/null`), /min\/avg\/max = [0-9.]+\/([0-9.]+)\//);
 	return m ? +m[1] : null;
 }
@@ -517,7 +547,7 @@ export function wifi_check() {
 export function wake(mac) {
 	if (!hub.is_mac(mac)) return 'unknown device';
 	let ip = null;
-	for (let d in (hub.cached('devices')?.devices ?? [])) if (d.mac == mac && match(d.ip ?? '', /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/)) ip = d.ip;
+	for (let d in (hub.cached('devices')?.devices ?? [])) if (d.mac == mac && match(d.ip ?? '', /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/s)) ip = d.ip;
 	return system(ip ? [ '/usr/sbin/miwrt-wol', mac, ip ] : [ '/usr/sbin/miwrt-wol', mac ]) == 0 ? null : 'Could not send the wake-up signal.';
 };
 
@@ -578,16 +608,29 @@ export function wifi_schedule_tick() {
 	let off = hub.load(ETC + '/wifi-off.json', []);
 	if (!length(keys(sched)) && !length(off)) return;
 	return hub.locked(() => {
-		let c = cursor(), lt = localtime(), changed = [];
+		let c = cursor(), lt = localtime(), changed = [], keep_off = {};
 		for (let sid, sc in sched) {
-			if (!sid_ok(c, sid)) continue;
-			let want_off = hub.schedule_active(sc, lt), is_off = c.get('wireless', sid, 'disabled') == '1';
-			if (want_off && !is_off) { c.set('wireless', sid, 'disabled', '1'); push(off, sid); push(changed, `${c.get('wireless', sid, 'ssid')} off`); }
+			if (!hub.schedule_active(sc, lt)) continue;
+			for (let id in schedule_targets(c, sid)) {
+				keep_off[id] = true;
+				if (c.get('wireless', id, 'disabled') == '1') continue;
+				c.set('wireless', id, 'disabled', '1');
+				if (!(id in off)) push(off, id);
+				push(changed, `${c.get('wireless', id, 'ssid')} off`);
+			}
 		}
 		for (let sid in [ ...off ]) {
-			let sc = sched[sid];
-			if (sc && hub.schedule_active(sc, lt)) continue;
-			if (sid_ok(c, sid) && c.get('wireless', sid, 'disabled') == '1') { c.set('wireless', sid, 'disabled', '0'); push(changed, `${c.get('wireless', sid, 'ssid')} on`); }
+			// a network whose 5 GHz mode was changed while it was off: the ones that took its place
+			let ids = sid_ok(c, sid) ? [ sid ] : [];
+			if (!length(ids)) c.foreach('wireless', 'wifi-iface', w => { if (w.be7000_off_with == sid) push(ids, w['.name']); });
+			if (length(filter(ids, id => keep_off[id]))) continue;
+			for (let id in ids) {
+				// parked: the MLO network is on air in its place
+				if (c.get('wireless', id, 'disabled') != '1' || c.get('wireless', id, 'be7000_mlo_off') == '1') continue;
+				c.set('wireless', id, 'disabled', '0');
+				c.delete('wireless', id, 'be7000_off_with');
+				push(changed, `${c.get('wireless', id, 'ssid')} on`);
+			}
 			off = filter(off, x => x != sid);
 		}
 		hub.save(ETC + '/wifi-off.json', off);
@@ -706,4 +749,88 @@ export function iot_watch() {
 			sites, new_count: length(filter(sites, x => x.is_new)) });
 	}
 	return { available: true, devices: sort(out, (a, b) => (b.new_count - a.new_count) || (length(b.sites) - length(a.sites))) };
+};
+
+// ---------- the router's own health ----------
+
+const RUNNING = '/etc/.miwrt_running';   // there while the router runs; no backup carries it
+const HEALTH = RUN + '/health.json';
+
+function trimmed(path) {
+	return trim(readfile(path) ?? '');
+}
+
+function note(title, body, severity, key, quiet) {
+	system([ 'logger', '-t', 'miwrt-health', `${title}. ${body}` ]);
+	hub.locked(() => hub.add_alert('router', title, body, severity, key, quiet));
+}
+
+/* Did the last run end without a shutdown? Asked once per start. The note carries the build, so that
+   an update, which ends without a shutdown as well, is not taken for a crash. */
+function health_last_run(h) {
+	if (h.run_checked) return;
+	h.run_checked = true;
+	let id = trimmed('/etc/miwrt-release'), was = readfile(RUNNING);
+	if (was != null && trim(was) == id)
+		note('The router restarted unexpectedly', 'It was not asked to restart or switched off in the app or on its web page. Most often this is a power cut or a loose plug. If it happens again and the power is fine, save the system log and report it.', 'warning');
+	// without its link in rc.d the note would never be taken away and every restart look like a crash
+	if (length(filter(lsdir('/etc/rc.d') ?? [], f => match(f, /^K[0-9]+miwrt$/s) != null))) {
+		if (was == null || trim(was) != id) writefile(RUNNING, id + '\n');
+	}
+	else unlink(RUNNING);
+}
+
+function health_storage(h) {
+	let fails = 0;
+	for (let u in (lsdir('/sys/class/ubi') ?? [])) {
+		if (!match(u, /^ubi[0-9]+$/s)) continue;
+		// blocks UBI keeps to replace worn ones; the count of those already bad says that it uses them
+		let dir = '/sys/class/ubi/' + u;
+		if (+trimmed(dir + '/bad_peb_count') > 0 && trimmed(dir + '/reserved_for_bad') == '0')
+			note('The flash memory is wearing out', 'No spare blocks are left to replace the ones that failed. Save a backup of the settings; the router may stop being able to store them.', 'critical', 'flash-worn', 604800);
+		// only the parts of the flash in use here: the factory's own ones are written in another way and always look damaged
+		fails += +trimmed(`/sys/class/mtd/mtd${trimmed(dir + '/mtd_num')}/ecc_failures`) || 0;
+	}
+	if (fails > (h.ecc ?? 0))
+		note('The flash memory returned damaged data', 'A part of it could not be read correctly. Save a backup of the settings now. If this comes again, the flash memory is failing.', 'critical', 'flash-ecc', 86400);
+	h.ecc = fails;
+	if (match(readfile('/proc/mounts') ?? '', /(^|\n)[^ ]+ \/overlay [^ ]+ ro[, ]/))
+		note('Settings can no longer be saved', 'The storage for the settings has become read-only, which happens after a flash error. Changes are lost at the next restart. Save a backup, then restart the router.', 'critical', 'overlay-ro', 86400);
+	let m = match(hub.run('df -k /overlay 2>/dev/null'), /\n\S+\s+([0-9]+)\s+[0-9]+\s+([0-9]+)\s/);
+	if (m && +m[1] > 0 && +m[2] < 512)
+		note('The storage for the settings is full', `${m[2]} KB are left. New settings may not be saved. Remove packages or files you do not need.`, 'warning', 'overlay-full', 86400);
+}
+
+/* Hot for two checks in a row, five minutes apart: 15 degrees below the point where the chip switches
+   itself off (100 where the board does not name one). */
+function health_heat(h) {
+	let hot = null;
+	for (let z in (lsdir('/sys/class/thermal') ?? [])) {
+		if (!match(z, /^thermal_zone[0-9]+$/s)) continue;
+		let dir = '/sys/class/thermal/' + z, limit = 100;
+		for (let f in (lsdir(dir) ?? [])) {
+			let n = match(f, /^trip_point_([0-9]+)_type$/s)?.[1];
+			if (n != null && trimmed(`${dir}/${f}`) == 'critical') {
+				let c = +trimmed(`${dir}/trip_point_${n}_temp`) / 1000;
+				if (c >= 80 && c <= 150) limit = c - 15;
+			}
+		}
+		let t = +trimmed(dir + '/temp') / 1000;
+		if (t >= limit && t < 200 && (hot == null || t > hot)) hot = t;
+	}
+	if (hot != null && h.hot)
+		note('The router is too hot', `${int(hot)} °C inside. Give it more air: not in a closed cabinet, nothing on top of it, away from heaters and the sun.`, 'critical', 'heat', 21600);
+	h.hot = hot != null;
+}
+
+/* Called on every pass, works every five minutes, and not before the start is over. */
+export function health_tick() {
+	let up = +split(trimmed('/proc/uptime'), ' ')[0] || 0;
+	if (up < 150) return;
+	let h = hub.load(HEALTH, {});
+	if (up - (h.at ?? -300) < 300) return;
+	h.at = up;
+	for (let f in [ health_last_run, health_storage, health_heat ])
+		try { f(h); } catch (e) { warn(`health: ${e}\n`); }
+	hub.save(HEALTH, h);
 };

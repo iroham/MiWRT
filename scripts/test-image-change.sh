@@ -468,7 +468,8 @@ BE7000_IMAGE_ROOT="$NEW"
 # be7000-romsync: apk's database and the note on the volume
 # ---------------------------------------------------------------------------
 
-command sed '/be7000-image\.sh/d' "$ROOT/overlay-files/etc/init.d/be7000-romsync" > "$TMP/romsync-functions"
+command sed -e '/be7000-image\.sh"$/d' -e '/miwrt-packages\.sh"$/d' "$ROOT/overlay-files/etc/init.d/be7000-romsync" > "$TMP/romsync-functions"
+. "$ROOT/overlay-files/lib/functions/miwrt-packages.sh"
 . "$TMP/romsync-functions"
 
 # What the system sees once the volume is mounted over the image. A copy, not
@@ -554,7 +555,7 @@ printf '%s\n' "https://h/x/feed/base-2/aarch64_cortex-a73/base/packages.adb" "ht
 feeds_ready "$FL" "$TMP/release" && fail "feeds_ready: the module feed of an earlier kernel passes"
 feeds_ready "$TMP/no-such-list" "$TMP/release" && fail "feeds_ready: a missing list passes"
 feeds_ready "$FL" "$TMP/no-such-release" || fail "feeds_ready: an image that names no feeds must not hold the reinstall back"
-grep -q 'feeds_ready "$FEEDS" "$ROM/etc/miwrt-release" && break' "$ROOT/overlay-files/etc/init.d/be7000-romsync" ||
+grep -q 'reinstall_pending feeds_of_this_image$' "$ROOT/overlay-files/etc/init.d/be7000-romsync" ||
 	fail "romsync: the reinstall does not wait for the feed list of this image"
 
 # The boot after that: nothing to do, at preinit or later.

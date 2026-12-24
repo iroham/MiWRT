@@ -5,6 +5,7 @@
 #   miwrt-update check    [--json]   ask GitHub for the latest release
 #   miwrt-update download [--json]   fetch sysupgrade.bin + sums into /tmp, verify
 #   miwrt-update apply    [--yes]    download if needed, verify, sysupgrade
+#                         [--force]  also when the settings look too big (see below)
 #   miwrt-update autocheck [on|off]  daily check for a newer build, on by default
 #   miwrt-update watch               the loop behind it, run by the init script
 #
@@ -27,10 +28,13 @@ LOG=/tmp/be7000-update.log
 
 JSON=0
 YES=0
+FORCE=0
+SYSUBI=/sys/class/ubi
 for a in "$@"; do
 	case "$a" in
 	--json) JSON=1 ;;
 	--yes) YES=1 ;;
+	--force) FORCE=1 ;;
 	esac
 done
 CMD=${1:-status}
@@ -148,6 +152,75 @@ EOJ
 	rm -f "$tmp" "$release"
 }
 
+# sysupgrade writes the settings as one archive into the volume that is left
+# beside the new system, and the first boot unpacks them there. An archive
+# that does not fit is found only after the old system is erased, and the
+# router then starts with factory settings. So the room is worked out before:
+# what the system, the kernel and the settings have now, less what the new ones
+# take, less what the filesystem needs for itself.
+#
+# Prints "<archive> <room>" in KB; nothing when this router's flash is laid out
+# in a way this does not know, and then nothing is held against the update.
+# $1 the image
+settings_fit() {
+	local v data="" dev leb blocks=0 n have_kernel=0 root kernel archive room
+	for v in "$SYSUBI"/ubi*_*; do
+		[ "$(cat "$v/name" 2>/dev/null)" = rootfs_data ] && { data=${v##*/}; break; }
+	done
+	[ -n "$data" ] || return 0
+	dev=${data%_*}
+	leb=$(cat "$SYSUBI/$dev/eraseblock_size" 2>/dev/null)
+	n=$(cat "$SYSUBI/$dev/avail_eraseblocks" 2>/dev/null)
+	[ "${leb:-0}" -gt 0 ] 2>/dev/null || return 0
+	blocks=${n:-0}
+	for v in "$SYSUBI/$dev"_*; do
+		case "$(cat "$v/name" 2>/dev/null)" in
+		kernel) have_kernel=1 ;;
+		rootfs|ubi_rootfs|rootfs_data) ;;
+		*) continue ;;
+		esac
+		n=$(cat "$v/reserved_ebs" 2>/dev/null)
+		blocks=$((blocks + ${n:-0}))
+	done
+	root=$(tar xOf "$1" 2>/dev/null "$(tar tf "$1" 2>/dev/null | grep -m1 '^sysupgrade-[^/]*/root$')" | wc -c)
+	kernel=$(tar xOf "$1" 2>/dev/null "$(tar tf "$1" 2>/dev/null | grep -m1 '^sysupgrade-[^/]*/kernel$')" | wc -c)
+	[ "${root:-0}" -gt 0 ] || return 0
+	blocks=$((blocks - (root + leb - 1) / leb))
+	[ "$have_kernel" = 1 ] && blocks=$((blocks - (kernel + leb - 1) / leb))
+	# UBIFS: about a fifth, and 1.2 MB that do not depend on the size
+	room=$((blocks * (leb / 1024) * 4 / 5 - 1200))
+	[ "$room" -gt 0 ] || room=0
+	archive=$(sysupgrade -b - 2>/dev/null | wc -c)
+	[ "${archive:-0}" -gt 0 ] || return 0
+	echo "$(((archive + 1023) / 1024)) $room"
+}
+
+biggest_settings() {
+	sysupgrade -l 2>/dev/null | while read -r f; do
+		[ -f "$f" ] && echo "$(($(wc -c <"$f") / 1024)) KB $f"
+	done | sort -rn | head -n 5
+}
+
+check_settings_fit() {
+	local fit archive room big
+	fit=$(settings_fit "$IMG")
+	[ -n "$fit" ] || return 0
+	archive=${fit% *} room=${fit#* }
+	# the archive and what is unpacked from it lie side by side for a moment;
+	# UBIFS packs the files about as tightly as the archive does
+	[ $((archive * 2)) -le "$room" ] && return 0
+	big=$(biggest_settings)
+	if [ "$archive" -gt "$room" ] && [ "$FORCE" != 1 ]; then
+		fail "$(t "Настройки не поместятся рядом с новой версией: архив ${archive} КБ, места ${room} КБ. После обновления роутер запустился бы с заводскими настройками, поэтому ничего не записано. Уберите лишнее (самое большое ниже) или поставьте с --force. $big" "The settings do not fit beside the new version: the archive takes ${archive} KB, there is room for ${room} KB. The router would start with factory settings after the update, so nothing was written. Remove what you do not need (the largest files are below) or install with --force. $big")"
+	fi
+	{
+		t "внимание: настройкам будет тесно рядом с новой версией (архив ${archive} КБ, места ${room} КБ). Сохраните копию на компьютер перед обновлением. Самое большое:" "note: the settings will be a tight fit beside the new version (archive ${archive} KB, room ${room} KB). Save a backup on your computer before the update. The largest files:"
+		echo "$big"
+	} >>"$LOG"
+	[ "$JSON" = 1 ] || tail -n 6 "$LOG" >&2
+	return 0
+}
+
 do_download() {
 	[ -s "$STATE" ] || do_check
 	local url sums
@@ -196,6 +269,7 @@ do_download() {
 	got=$(sha256sum "$IMG" | awk '{print $1}')
 	[ -n "$want" ] && [ "$want" = "$got" ] || { rm -f "$IMG"; fail "$(t "контрольная сумма не совпала" "checksum mismatch")"; }
 	echo "$got" >"$DIR/verified"
+	check_settings_fit
 }
 
 # The download takes longer than an rpc call may last on a slow link to
@@ -344,7 +418,7 @@ apply)
 	if [ "$avail" != 1 ] && [ "$avail" != true ] && [ "$YES" != 1 ]; then
 		fail "$(t "новой версии нет, а принудительно только с --yes" "no newer version, forcing needs --yes")"
 	fi
-	downloaded_ok || do_download
+	if downloaded_ok; then check_settings_fit; else do_download; fi
 	if [ "$YES" != 1 ]; then
 		printf "$(t 'Поставить %s поверх %s? Настройки сохранятся, роутер перезагрузится. [y/N] ' 'Install %s over %s? Settings are kept, the router reboots. [y/N] ')" "$(jsonfilter -i "$STATE" -e '@.latest')" "$(installed_version)"
 		read -r ans
@@ -353,5 +427,5 @@ apply)
 	t "запускаю sysupgrade, связь пропадёт на пару минут" "starting sysupgrade, the connection drops for a couple of minutes" | tee -a "$LOG"
 	exec sysupgrade -v "$IMG" ;;
 *)
-	echo "usage: miwrt-update status|check|download|download-start|download-status|apply|autocheck [on|off]|watch [--json] [--yes]" >&2; exit 2 ;;
+	echo "usage: miwrt-update status|check|download|download-start|download-status|apply|autocheck [on|off]|watch [--json] [--yes] [--force]" >&2; exit 2 ;;
 esac

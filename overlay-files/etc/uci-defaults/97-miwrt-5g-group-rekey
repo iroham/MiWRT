@@ -7,6 +7,7 @@
 changed=0
 for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
 	dev=$(uci -q get wireless.$s.device) || continue
+	dev=${dev%% *} # an MLO network has two, both 5 GHz
 	[ "$(uci -q get wireless.$dev.band)" = 5g ] || continue
 	[ -n "$(uci -q get wireless.$s.wpa_group_rekey)" ] && continue
 	uci set wireless.$s.wpa_group_rekey='0'

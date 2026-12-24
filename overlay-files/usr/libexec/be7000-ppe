@@ -6,11 +6,13 @@
 #                 flow_offloading and flow_offloading_hw, applies at once
 #   bridge on|off bridging of the LAN ports in the PPE, module option
 #                 bridge_offload, applies after a reboot
-#   sync          write the module option from uci into /etc/modules.conf,
-#                 run at boot before the modules load
+#   sync          write the module option from uci into /etc/modules.conf and
+#                 into the driver, run at boot before the network starts
 #
 # The bridge choice lives in be7000.ppe.bridge_offload, so it survives an
-# update; /etc/modules.conf is only its copy for kmodloader.
+# update; /etc/modules.conf is only its copy for kmodloader. The driver loads
+# in preinit, when neither can be read, so "sync" also writes the choice to
+# the running driver, which takes it until the first port joins a bridge.
 
 CONF=/etc/modules.conf
 PARAM=/sys/module/qcom_ppe/parameters/bridge_offload
@@ -75,6 +77,10 @@ bridge)
 	;;
 sync)
 	sync_conf
+	v=$(bridge_cfg)
+	if [ -w $PARAM ] && ! echo $v > $PARAM; then
+		logger -t be7000-ppe "the bridge offload choice came too late for this boot"
+	fi
 	;;
 *)
 	echo "usage: $0 status | nat on|off | bridge on|off | sync"

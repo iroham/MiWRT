@@ -2,6 +2,40 @@
 # Shared by /lib/preinit/02_be7000_bootlog and /etc/init.d/be7000-bootlog:
 # what goes into the boot log written to the crash_syslog partition.
 
+# "uci export" without what is nobody's business: people attach this log to an
+# issue. The name of the option stays, its value goes: Wi-Fi, VPN and provider
+# passwords and logins, keys (the ones of 802.11r in r0kh and r1kh too), and
+# the free-form options that can carry any of them. A value may run over
+# several lines; everything up to its closing quote goes with it.
+be7000_uci_without_secrets() {
+	awk '
+	# is a quoted value still open after this text? on: it was before
+	function open_after(s, on,    i, c) {
+		for (i = 1; i <= length(s); i++) {
+			c = substr(s, i, 1)
+			if (on) { if (c == q) on = 0 }
+			else if (c == "\\") i++
+			else if (c == q) on = 1
+		}
+		return on
+	}
+	BEGIN { q = sprintf("%c", 39) }
+	{
+		if (inside) { inside = open_after($0, 1); if (!hide) print; next }
+		inside = open_after($0, 0)
+		name = tolower($2)
+		hide = ($1 == "option" || $1 == "list") && name !~ /rekey$/ &&
+			name ~ /key|pass|pwd|secret|psk|token|login|user|identity|(^|_)pin|r[01]kh|clientid|sendopts|hostapd.*options|pppd_options/
+		if (hide) print "\t" $1 " " $2 " <removed>"
+		else print
+	}'
+}
+
+# passwords and keys handed to a program on its command line
+be7000_ps_without_secrets() {
+	sed -E 's/(Authorization:|hexkey:|-K |pass(word|wd|phrase)?[=: ]).*/\1 <removed>/'
+}
+
 be7000_bootlog_state() {
 	local i
 	echo "=== release ==="
@@ -40,7 +74,7 @@ be7000_bootlog_state() {
 	head -c 4000 /etc/board.json 2>/dev/null; echo
 	echo "=== uci ==="
 	for i in network wireless dhcp fstab bigoverlay system; do
-		uci -q export $i 2>&1 | grep -vE "option key|option password"
+		uci -q export $i 2>&1 | be7000_uci_without_secrets
 	done
 	echo "=== wireless ==="
 	iw dev 2>&1
@@ -50,7 +84,7 @@ be7000_bootlog_state() {
 	echo "=== gpio ==="
 	cat /sys/kernel/debug/gpio 2>/dev/null | grep -E 'gpio(6|7)[^0-9]|wifi'
 	echo "=== ps ==="
-	ps w 2>/dev/null
+	ps w 2>/dev/null | be7000_ps_without_secrets
 	echo "=== services ==="
 	ls /etc/rc.d/ 2>/dev/null | tr '\n' ' '; echo
 	logread 2>/dev/null | grep -E 'bigoverlay|romsync|be7000-|wifi-defaults|bootconfirm|AP-ENABLED|AP-DISABLED|debug' | tail -n 40

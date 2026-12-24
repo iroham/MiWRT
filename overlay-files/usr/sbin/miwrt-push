@@ -47,7 +47,7 @@ const GENERIC = { title: 'MiWRT', body: 'Your router has an alert. Open MiWRT to
 
 /* AES-256-CBC, then HMAC-SHA256 over iv + ciphertext. Result: base64(iv | ciphertext | mac), or null. */
 function encrypt(key, a) {
-	if (!match(key ?? '', /^[0-9a-f]{128}$/)) return null;
+	if (!match(key ?? '', /^[0-9a-f]{128}$/s)) return null;
 	let ek = substr(key, 0, 64), mk = substr(key, 64), iv = hexenc(hub.random_bytes(16));
 	let base = tmp('e');
 	// the time, id and kind travel inside the sealed text, so an old alert cannot be passed off as a new one
@@ -55,22 +55,22 @@ function encrypt(key, a) {
 	writefile(base + '.iv', hexdec(iv));
 	let out = trim(hub.run(`openssl enc -aes-256-cbc -K ${ek} -iv ${iv} -in ${base}.pt -out ${base}.ct 2>/dev/null && cat ${base}.iv ${base}.ct | openssl dgst -sha256 -mac HMAC -macopt hexkey:${mk} -binary > ${base}.mac 2>/dev/null && cat ${base}.iv ${base}.ct ${base}.mac | openssl base64 -A 2>/dev/null`));
 	for (let x in [ 'pt', 'iv', 'ct', 'mac' ]) unlink(`${base}.${x}`);
-	return (length(out) <= 3000 && match(out, /^[A-Za-z0-9+\/=]{88,}$/)) ? out : null;
+	return (length(out) <= 3000 && match(out, /^[A-Za-z0-9+\/=]{88,}$/s)) ? out : null;
 }
 
 function send_direct(a, targets) {
 	let conf;
 	try { conf = json(readfile(hub.APNS_CONF)); } catch (e) { return; }
-	if (!match(conf.key_id ?? '', /^[A-Z0-9]{10}$/) || !match(conf.team_id ?? '', /^[A-Z0-9]{10}$/)) return;
+	if (!match(conf.key_id ?? '', /^[A-Z0-9]{10}$/s) || !match(conf.team_id ?? '', /^[A-Z0-9]{10}$/s)) return;
 	let token = provider_token(conf);
 	if (!token) return;
-	let kind = replace(`${a.kind ?? 'router'}`, /[^A-Za-z0-9_-]/g, '');
+	let kind = replace(`${a.kind ?? 'router'}`, /[^A-Za-z0-9_-]/gs, '');
 	let headf = tmp('hdr'), gone = [];
 	writefile(headf, join('\n', [ 'authorization: bearer ' + token, 'apns-topic: ' + (conf.bundle_id ?? APP), 'apns-push-type: alert',
 		'apns-priority: ' + (a.severity == 'critical' ? '10' : '5'), 'apns-collapse-id: ' + substr(kind, 0, 32), 'apns-expiration: ' + (time() + 3600) ]) + '\n');
 	chmod(headf, 0600);
 	for (let t in slice(targets, 0, 20)) {
-		if (!match(t.token ?? '', /^[0-9a-f]{64,200}$/) || !HOSTS[t.env]) continue;
+		if (!match(t.token ?? '', /^[0-9a-f]{64,200}$/s) || !HOSTS[t.env]) continue;
 		let payload = { aps: { alert: GENERIC, sound: 'default', 'thread-id': kind }, kind: a.kind, alert_id: a.id };
 		let enc = encrypt(t.key, a);
 		if (enc) { payload.aps['mutable-content'] = 1; payload.enc = enc; }
@@ -91,7 +91,7 @@ function send_relay(a, targets, relay) {
 	for (let t in slice(targets, 0, 20)) {
 		let m = { token: t.token, env: t.env }, enc = encrypt(t.key, a);
 		if (enc) m.enc = enc;
-		if (match(t.sender ?? '', /^[0-9a-f]{64}$/)) m.auth = t.sender;
+		if (match(t.sender ?? '', /^[0-9a-f]{64}$/s)) m.auth = t.sender;
 		push(messages, m);
 	}
 	writefile(bodyf, sprintf('%J', { app: APP, messages, kind: a.kind, severity: a.severity, id: a.id }));

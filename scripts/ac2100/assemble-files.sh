@@ -40,6 +40,9 @@ take overlay-files/etc/uci-defaults/94_be7000_hostname   etc/uci-defaults/94_miw
 take overlay-files/etc/uci-defaults/96-miwrt-app         etc/uci-defaults/96-miwrt-app
 take overlay-files/etc/uci-defaults/97-miwrt-sqm         etc/uci-defaults/97-miwrt-sqm
 take overlay-files/lib/upgrade/keep.d/miwrt              lib/upgrade/keep.d/miwrt
+# the user's packages come back after an update
+take overlay-files/lib/upgrade/miwrt-packages.sh         lib/upgrade/miwrt-packages.sh
+take overlay-files/lib/functions/miwrt-packages.sh       lib/functions/miwrt-packages.sh
 take overlay-files/usr/share/miwrt/oui.txt               usr/share/miwrt/oui.txt
 take overlay-files/www/cgi-bin/miwrt                     www/cgi-bin/miwrt
 take overlay-files/usr/share/miwrt/api.uc                usr/share/miwrt/api.uc

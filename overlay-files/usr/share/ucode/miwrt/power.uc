@@ -35,7 +35,7 @@ function device(mac) {
 
 /* The router's own address on the same network as the device: what the laptop will see the login come from. */
 function router_address(ip) {
-	let want = match(ip ?? '', /^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+$/);
+	let want = match(ip ?? '', /^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+$/s);
 	if (!want) return null;
 	for (let line in split(hub.run('ip -4 -o addr show 2>/dev/null'), '\n')) {
 		let m = match(line, /inet ([0-9]+\.[0-9]+\.[0-9]+)\.([0-9]+)\//);
@@ -44,7 +44,7 @@ function router_address(ip) {
 	return null;
 }
 
-const USER_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$/;
+const USER_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$/s;
 
 function key_line(from, command, pub) {
 	return `from="${from}",command="${command}",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ${pub} miwrt-router`;
@@ -262,8 +262,8 @@ function plug_keyfile(mac) { return `${DIR}/plug-${replace(mac, /:/g, '')}.key`;
 
 function plug_run(mac, plug, what, secs) {
 	let d = device(plug.mac);
-	if (!d?.ip || !match(d.ip, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/)) return { error: 'The plug is not on the network right now.' };
-	if (!match(plug.id ?? '', /^[A-Za-z0-9]{10,40}$/) || index(PLUG_VERSIONS, plug.version) < 0) return { error: 'The plug\'s details are incomplete. Link it again.' };
+	if (!d?.ip || !match(d.ip, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/s)) return { error: 'The plug is not on the network right now.' };
+	if (!match(plug.id ?? '', /^[A-Za-z0-9]{10,40}$/s) || index(PLUG_VERSIONS, plug.version) < 0) return { error: 'The plug\'s details are incomplete. Link it again.' };
 	let out = trim(hub.run(`timeout ${40 + (secs ?? 0)} lua /usr/sbin/miwrt-tuya ${d.ip} ${plug.id} ${plug_keyfile(mac)} ${plug.version} ${what} ${secs ?? ''} 2>/dev/null`));
 	try { return json(out) ?? { error: 'The plug gave no answer.' }; } catch (e) { return { error: 'The plug gave no answer.' }; }
 }
@@ -298,7 +298,7 @@ export function plug_link(mac, b) {
 	let pmac = lc(`${b?.plug ?? ''}`), id = trim(`${b?.device_id ?? ''}`), key = trim(`${b?.local_key ?? ''}`);
 	if (!hub.is_mac(pmac) || !device(pmac)) return { error: 'Choose the plug from the list of devices.' };
 	if (pmac == mac) return { error: 'That is the laptop itself, not a plug.' };
-	if (!match(id, /^[A-Za-z0-9]{10,40}$/)) return { error: 'The device ID does not look right. It is about 20 letters and digits.' };
+	if (!match(id, /^[A-Za-z0-9]{10,40}$/s)) return { error: 'The device ID does not look right. It is about 20 letters and digits.' };
 	if (length(key) != 16) return { error: 'The local key is exactly 16 characters.' };
 	mkdir(DIR, 0700);
 	writefile(plug_keyfile(mac), key);
@@ -345,7 +345,7 @@ export function setup(mac, os, deep) {
 
 /* The setup script itself, fetched by the laptop with its one-time code. */
 export function script(code) {
-	if (type(code) != 'string' || !match(code, /^[0-9a-f]{32}$/)) return null;
+	if (type(code) != 'string' || !match(code, /^[0-9a-f]{32}$/s)) return null;
 	return codes()[code]?.script ?? null;
 };
 
@@ -365,7 +365,7 @@ const KNOWN = DIR + '/.ssh/known_hosts';
 /* The identity (host key) the router has on file for an address, as "type key", or null. */
 function hostkey_of(ip) {
 	for (let l in split(readfile(KNOWN) ?? '', '\n')) {
-		let m = match(l, /^([^ ]+) (ssh-[a-z0-9-]+|ecdsa-[a-z0-9-]+) ([A-Za-z0-9+\/=]+)$/);
+		let m = match(l, /^([^ ]+) (ssh-[a-z0-9-]+|ecdsa-[a-z0-9-]+) ([A-Za-z0-9+\/=]+)$/s);
 		if (m && m[1] == ip) return m[2] + ' ' + m[3];
 	}
 	return null;
@@ -374,7 +374,7 @@ function hostkey_of(ip) {
 /* Called by the setup script when it has finished on the laptop. The laptop is accepted only after the
    router has managed to log in to it once. */
 export function register(b, ip) {
-	if (type(b?.code) != 'string' || !match(b.code, /^[0-9a-f]{32}$/)) return 'bad code';
+	if (type(b?.code) != 'string' || !match(b.code, /^[0-9a-f]{32}$/s)) return 'bad code';
 	if (type(b.user) != 'string' || !match(b.user, USER_RE)) return 'This account name has characters the router cannot use.';
 	let c = codes()[b.code];
 	if (!c) return 'This setup command has expired. Make a new one in the app.';
@@ -490,13 +490,13 @@ export function action(mac, what) {
 	if (waking) what = 'status';
 	let d = device(mac);
 	if (waking) system(d?.ip ? [ '/usr/sbin/miwrt-wol', mac, d.ip ] : [ '/usr/sbin/miwrt-wol', mac ]);
-	if (!d?.ip || !match(d.ip, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/)) return { error: 'The router does not know this device\'s address.' };
+	if (!d?.ip || !match(d.ip, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/s)) return { error: 'The router does not know this device\'s address.' };
 	if (!match(h.user, USER_RE)) return { error: 'The saved account name is not usable. Set remote power up again.' };
 	mkdir(DIR + '/.ssh', 0700);
 	// The laptop must show the identity it had at setup, at whatever address it has today: the router
 	// writes that identity down for the current address and then refuses any other. A laptop set up
 	// before this was recorded is learned at its next answer.
-	let pinned = match(h.hostkey ?? '', /^[a-z0-9-]+ [A-Za-z0-9+\/=]+$/) != null;
+	let pinned = match(h.hostkey ?? '', /^[a-z0-9-]+ [A-Za-z0-9+\/=]+$/s) != null;
 	if (pinned) {
 		let keep = filter(split(readfile(KNOWN) ?? '', '\n'), l => length(l) && index(l, d.ip + ' ') != 0);
 		push(keep, d.ip + ' ' + h.hostkey);

@@ -102,7 +102,7 @@ function main() {
 		if (path == '/v1/link') reply(200, tunnel.link_state());
 		if (path == '/v1/link/relay') { let r = tunnel.relay_config(); r ? reply(200, { config: r, image: 'ghcr.io/xtls/xray-core:26.11.9' }) : reply(404, { error: 'This router does not use a relay server.' }); }
 		if (path == '/v1/tailscale') reply(200, ts.state());
-		let pm = match(path, /^\/v1\/devices\/([0-9a-f:]{17})\/power(\/plug|\/usage)?$/);
+		let pm = match(path, /^\/v1\/devices\/([0-9a-f:]{17})\/power(\/plug|\/usage)?$/s);
 		if (pm) reply(200, pm[2] == '/plug' ? power.plug_status(pm[1]) : pm[2] == '/usage' ? power.usage(pm[1]) : power.status(pm[1]));
 		reply(404, { error: 'not found' });
 	}
@@ -118,7 +118,7 @@ function main() {
 			print('Status: 200 OK\r\nContent-Type: application/gzip\r\nContent-Disposition: attachment; filename="miwrt-backup.tar.gz"\r\nCache-Control: no-store\r\n\r\n', data);
 			exit(0);
 		}
-		let m = match(path, /^\/v1\/devices\/([0-9a-f:]{17})$/);
+		let m = match(path, /^\/v1\/devices\/([0-9a-f:]{17})$/s);
 		if (m && hub.is_mac(m[1])) {
 			let err = hub.update_device(m[1], body());
 			reply(err ? 400 : 200, err ? { error: err } : { ok: true });
@@ -148,7 +148,7 @@ function main() {
 		if (path == '/v1/firmware/install') done(extras.firmware_install());
 		if (path == '/v1/push/register') done(hub.push_register(substr(auth, 7), body()));
 		if (path == '/v1/push/test') { hub.add_alert('router', 'Test notification', 'Notifications from your MiWRT router work.', 'warning'); done(null); }
-		m = match(path, /^\/v1\/devices\/([0-9a-f:]{17})\/power(\/setup|\/remove|\/plug)?$/);
+		m = match(path, /^\/v1\/devices\/([0-9a-f:]{17})\/power(\/setup|\/remove|\/plug)?$/s);
 		if (m) {
 			if (m[2] == '/setup') { let b = body(), r = power.setup(m[1], b.os, b.never_sleep); reply(r.error ? 400 : 200, r); }
 			if (m[2] == '/plug') { let r = power.plug_link(m[1], body()); reply(r.error ? 400 : 200, r); }
@@ -156,13 +156,13 @@ function main() {
 			let r = power.action(m[1], body().action);
 			reply(r.error ? 400 : 200, r);
 		}
-		m = match(path, /^\/v1\/devices\/([0-9a-f:]{17})\/wake$/);
+		m = match(path, /^\/v1\/devices\/([0-9a-f:]{17})\/wake$/s);
 		if (m) done(extras.wake(m[1]));
 		if (path == '/v1/groups') done(hub.groups_action(body()));
 		if (path == '/v1/schedules') done(hub.schedules_action(body()));
 		if (path == '/v1/settings') done(hub.set_setting(body()));
 		if (path == '/v1/guest') done(extras.guest_set(body()));
-		m = match(path, /^\/v1\/wifi\/([A-Za-z0-9_]{1,40})$/);
+		m = match(path, /^\/v1\/wifi\/([A-Za-z0-9_]{1,40})$/s);
 		if (m) done(extras.wifi_update(m[1], body()));
 		if (path == '/v1/phones/revoke') done(hub.revoke_phone(body().id));
 		if (path == '/v1/router/watchdog') { hub.set_watchdog(!!body().on); done(null); }

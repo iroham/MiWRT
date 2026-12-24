@@ -10,5 +10,6 @@ extras.guest_expire();
 extras.wifi_schedule_tick();
 extras.iot_watch_tick();
 extras.services_tick();
+extras.health_tick();
 power.energy_tick();
 try { tunnel.tick(); } catch (e) { warn(`tunnel: ${e}\n`); }

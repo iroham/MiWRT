@@ -1740,3 +1740,6 @@ msgstr "Removing Xray"
 
 msgid "Это занимает несколько секунд."
 msgstr "This takes a few seconds."
+
+msgid "VPN включён, но Xray не установлен (его могло удалить обновление). У устройств, которые идут через VPN, нет интернета, пока вы не установите Xray или не выключите VPN."
+msgstr "The VPN is on, but Xray is not installed (an update can remove it). The devices that use the VPN have no internet until you install Xray or turn the VPN off."

@@ -62,7 +62,7 @@ function take_lock() {
 	let mine = split(readfile('/proc/self/stat') ?? '', ' ')[0];
 	let held = trim(readfile(LOCK) ?? '');
 	// (the arguments of a process are separated by zero bytes, which a pattern cannot look past)
-	if (match(held, /^[0-9]+$/) && held != mine && match(hub.run(`tr '\\0' ' ' < /proc/${held}/cmdline 2>/dev/null`), /miwrt-adguard/)) return false;
+	if (match(held, /^[0-9]+$/s) && held != mine && match(hub.run(`tr '\\0' ' ' < /proc/${held}/cmdline 2>/dev/null`), /miwrt-adguard/)) return false;
 	writefile(LOCK, mine);
 	return true;
 }
@@ -97,7 +97,7 @@ function linked() {
 }
 
 function enabled() {
-	return length(filter(lsdir('/etc/rc.d') ?? [], f => match(f, /^S[0-9]+adguardhome$/))) > 0;
+	return length(filter(lsdir('/etc/rc.d') ?? [], f => match(f, /^S[0-9]+adguardhome$/s))) > 0;
 }
 
 /* dnsmasq to port 54; every network that gets addresses from the router is told the router is its DNS
@@ -262,7 +262,7 @@ function install(passfile) {
 	// local names and reverse lookups from dnsmasq; everything else from AdGuard Home's own upstreams,
 	// and from dnsmasq (the provider's servers) when those do not answer
 	let c = cursor(), domain = c.get('dhcp', dnsmasq_sid(c), 'domain') ?? 'lan';
-	if (!match(domain, /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/)) domain = 'lan';
+	if (!match(domain, /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/s)) domain = 'lan';
 	let info = hub.ag_call(cfg, '/control/dns_info');
 	let ups = filter(info.data?.upstream_dns ?? [], u => !match(u, /127\.0\.0\.1:54/));
 	if (!length(ups)) ups = [ 'https://dns10.quad9.net/dns-query' ];

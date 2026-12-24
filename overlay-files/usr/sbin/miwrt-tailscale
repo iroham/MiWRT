@@ -76,7 +76,7 @@ function remove() {
 	c.commit('tailscale');
 	sh('/etc/init.d/tailscale stop >/dev/null 2>&1; /etc/init.d/tailscale disable >/dev/null 2>&1');
 	ts.firewall(false);
-	let added = filter(split(readfile(ts.ADDED) ?? 'miwrt-tailscale', '\n'), p => match(p, /^[a-z0-9-]+$/));
+	let added = filter(split(readfile(ts.ADDED) ?? 'miwrt-tailscale', '\n'), p => match(p, /^[a-z0-9-]+$/s));
 	if (index(added, 'miwrt-tailscale') < 0) push(added, 'miwrt-tailscale');
 	if (index(added, 'zram-swap') >= 0) sh('/etc/init.d/zram stop >/dev/null 2>&1');
 	// --purge: /etc/config/tailscale was rewritten by the settings, and a plain del keeps changed files
@@ -107,7 +107,7 @@ function follow() {
 }
 
 function login(file) {
-	let key = (file && match(file, /^\/tmp\/miwrt\/ts-key-[0-9]+-[0-9a-f]{4}$/)) ? `--auth-key=file:${file}` : null;
+	let key = (file && match(file, /^\/tmp\/miwrt\/ts-key-[0-9]+-[0-9a-f]{4}$/s)) ? `--auth-key=file:${file}` : null;
 	if (!wait_running(20)) {
 		// the key is not kept on the router when it was not used
 		if (key) unlink(file);

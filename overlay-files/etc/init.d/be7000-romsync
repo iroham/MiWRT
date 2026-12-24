@@ -33,30 +33,13 @@ FEEDS=/etc/apk/repositories.d/customfeeds.list
 ROM=/rom
 STASH=/overlay/.be7000-replaced
 
+TAG=be7000-romsync
+
 . "${IPKG_INSTROOT}/lib/functions/be7000-image.sh"
+. "${IPKG_INSTROOT}/lib/functions/miwrt-packages.sh"
 
 # the note of the image these settings last ran with
 MARK="/$BE7000_IMAGE_MARK"
-
-# package names only: world pins base-files and kernel to the image's own
-# versions, and those pins must follow the image, not the user
-names_of() {
-	sed -e 's/[=<>~].*//' -e '/^$/d' -e '/^kernel$/d' -e '/^base-files$/d' "$1" 2>/dev/null | sort -u
-}
-
-# A library that carries its date in its name (libubox20260721) comes back
-# under a new name in an image that updates it (libubox20261103). The old name
-# is in no feed of the new image, and one such name in the world file makes apk
-# refuse every "apk add". The image's own copy takes its place, and whatever
-# needs the library pulls the new one in, so the old name is left out.
-# $1 the image's package names; stdin and stdout: names, one in a line
-without_renamed() {
-	awk -v list="$1" '
-		function stem(n) { return n ~ /[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/ ? substr(n, 1, length(n) - 8) : "" }
-		BEGIN { while ((getline n < list) > 0) if (stem(n) != "") rom[stem(n)] = 1 }
-		!(stem($0) != "" && (stem($0) in rom))
-	'
-}
 
 # True when the feed list names the feeds of the running image: the package
 # feed of its base and the module feed of its kernel. be7000-feeds, later in
@@ -80,115 +63,23 @@ reconcile() {
 
 	local extras seen
 	seen=$(be7000_image_seen "$MARK")
-	names_of "$WORLD_ROM" > /tmp/be7000-romsync.rom
-	extras=$(names_of "$WORLD" | grep -vxFf /tmp/be7000-romsync.rom | without_renamed /tmp/be7000-romsync.rom)
-	rm -f /tmp/be7000-romsync.rom
+	extras=$(added_packages /tmp/be7000-romsync.rom)
 	logger -t be7000-romsync "image changed (${seen:-an older one} -> $(be7000_image_id "$ROM")), resetting apk database; user packages: $(echo $extras)"
-
-	# Overwrite through the merged path, not by deleting the overlay's copy:
-	# overlayfs keeps serving the deleted upper file until the next mount.
-	local f
-	for f in installed scripts.tar.gz triggers; do
-		[ -e "$DB_ROM/$f" ] && ! cmp -s "$DB_ROM/$f" "$DB/$f" && cp -f "$DB_ROM/$f" "$DB/$f"
-	done
-	rm -f "$DB/lock"
-	# world = what the new image ships + what the user had added
-	{ cat "$WORLD_ROM"; echo "$extras"; } | grep -v '^$' > /tmp/be7000-romsync.world
-	cmp -s /tmp/be7000-romsync.world "$WORLD" || cat /tmp/be7000-romsync.world > "$WORLD"
-	rm -f /tmp/be7000-romsync.world
-	[ -n "$extras" ] && printf '%s\n' $extras > "$PENDING"
+	reset_db "$extras"
 	# Only now is the change dealt with: a boot that stops before this line
 	# finds it again. The preinit hook's own note of it is not needed any more.
 	be7000_image_note "$ROM" "$MARK" && rm -f "$STASH/.image"
 	return 0
 }
 
-reinstall_pending() {
-	[ -s "$PENDING" ] || return 0
-	(
-		# wait for a route to the outside, give up quietly after ten minutes
-		local i=0
-		while [ $i -lt 60 ]; do
-			ip route show default 2>/dev/null | grep -q default && break
-			sleep 10; i=$((i + 1))
-		done
-		# Asked before the feed list names this image's feeds, apk would bring
-		# back packages built for the previous image. Wait for be7000-feeds,
-		# five minutes at most.
-		i=0
-		while [ $i -lt 30 ]; do
-			feeds_ready "$FEEDS" "$ROM/etc/miwrt-release" && break
-			sleep 10; i=$((i + 1))
-		done
-		sleep 15
-		# downloads from GitHub Pages occasionally get reset mid-way; a few
-		# tries are cheap, apk skips what is already there
-		local n=0 ok=0 p gone="" left=""
-		# Only our own feeds decide: when one of them is missing, nothing may be
-		# dropped below as "not in the feed". Another repository that is down
-		# (distfeeds) must not hold the reinstall back forever.
-		while [ $n -lt 5 ]; do
-			n=$((n + 1))
-			apk update >/tmp/be7000-apk-update.log 2>&1
-			grep -q "$FEED_HOST" /etc/apk/repositories.d/*.list 2>/dev/null &&
-				! grep "$FEED_HOST" /tmp/be7000-apk-update.log | grep -q -i -E "unavailable|no such file|error|warning" &&
-				{ ok=1; break; }
-			sleep 20
-		done
-		if [ $ok = 0 ]; then
-			logger -t be7000-romsync "feed not reachable after $n tries, will retry next boot"
-			exit 0
-		fi
-		# A new OpenWrt base renames libraries (libubox20260523 and the like
-		# carry their ABI date), so the old names are not in the new feed and
-		# one of them fails the whole apk add. Drop what the feed does not
-		# have; apk pulls the current libraries in as dependencies anyway.
-		for p in $(cat "$PENDING"); do
-			if apk search -x "$p" 2>/dev/null | grep -q .; then
-				left="$left $p"
-			else
-				gone="$gone $p"
-			fi
-		done
-		[ -n "$gone" ] && logger -t be7000-romsync "not in the feed of this image, dropped:$gone"
-		# Such names also have to leave the world file, or apk refuses every
-		# add with "no such package". Check the whole file, not only this
-		# list, so a router left with stale names by an older run recovers.
-		local stale=""
-		for p in $(names_of "$WORLD"); do
-			apk info -e "$p" >/dev/null 2>&1 && continue
-			apk search -x "$p" 2>/dev/null | grep -q . && continue
-			stale="$stale $p"
-		done
-		if [ -n "$stale" ]; then
-			for p in $stale; do
-				awk -v p="$p" '{ n = $0; sub(/[=<>~].*/, "", n) } n != p' "$WORLD" > "$WORLD.tmp" &&
-					cat "$WORLD.tmp" > "$WORLD"
-				rm -f "$WORLD.tmp"
-			done
-			logger -t be7000-romsync "removed from the world file, not in any feed:$stale"
-		fi
-		if [ -z "$left" ] || apk add $left >/tmp/be7000-reinstall.log 2>&1; then
-			logger -t be7000-romsync "reinstalled after image change:$left"
-			rm -f "$PENDING"
-			exit 0
-		fi
-		# one bad package should not keep the others out
-		: > "$PENDING.new"
-		for p in $left; do
-			apk add "$p" >>/tmp/be7000-reinstall.log 2>&1 || echo "$p" >> "$PENDING.new"
-		done
-		if [ -s "$PENDING.new" ]; then
-			mv "$PENDING.new" "$PENDING"
-			logger -t be7000-romsync "reinstalled after image change, except (retry next boot): $(tr '\n' ' ' < "$PENDING")"
-		else
-			rm -f "$PENDING" "$PENDING.new"
-			logger -t be7000-romsync "reinstalled after image change:$left"
-		fi
-	) </dev/null >/dev/null 2>&1 &
+feeds_of_this_image() {
+	feeds_ready "$FEEDS" "$ROM/etc/miwrt-release"
 }
 
 start() {
 	reconcile
-	reinstall_pending
+	repair_db
+	# settings inside the firmware slot: sysupgrade kept nothing but them
+	take_wanted
+	reinstall_pending feeds_of_this_image
 }

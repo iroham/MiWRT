@@ -29,7 +29,7 @@ function shq(s) {
 }
 
 function is_ipv4(s) {
-	if (type(s) != 'string' || !match(s, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/)) return false;
+	if (type(s) != 'string' || !match(s, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/s)) return false;
 	for (let p in split(s, '.')) if (+p > 255) return false;
 	return true;
 }
@@ -178,7 +178,7 @@ function host_of(url) {
 /* Checks an AdGuard Home address and login without saving anything. */
 export function adguard_test(b) {
 	let url = normal_url(b?.url);
-	if (!match(url, /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/)) return { error: 'That address does not look right. Use something like 192.168.1.2:3000.' };
+	if (!match(url, /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/s)) return { error: 'That address does not look right. Use something like 192.168.1.2:3000.' };
 	if (type(b.username) != 'string' || !length(b.username) || type(b.password) != 'string') return { error: 'Enter the user name and password of AdGuard Home.' };
 	let r = hub.ag_status({ provider: 'adguard', url, username: b.username, password: b.password });
 	if (r.error) return { error: r.error };
@@ -194,7 +194,7 @@ function validate(b) {
 	let r = b.region ?? {};
 	if (!(r.lang in LANGS)) return err('region', 'Choose a language.');
 	if (!(r.zonename in zones())) return err('region', 'Choose a time zone.');
-	if (!match(r.country ?? '', /^[A-Z]{2}$/)) return err('region', 'Choose the country the router is in.');
+	if (!match(r.country ?? '', /^[A-Z]{2}$/s)) return err('region', 'Choose the country the router is in.');
 
 	if (!(b.mode in [ 'router', 'ap' ])) return err('mode', 'Choose how the router connects.');
 	if (b.mode == 'router') {
@@ -396,7 +396,8 @@ function apply_guest(c, conn, g) {
 	c.foreach('wireless', 'wifi-iface', w => {
 		if (w.network != 'guest' || !match(w['.name'], /^miwrt_guest_/)) return;
 		if (g?.on) { c.set('wireless', w['.name'], 'ssid', g.ssid); c.set('wireless', w['.name'], 'key', g.key); }
-		c.set('wireless', w['.name'], 'disabled', g?.on ? '0' : '1');
+		// parked by the MLO mode: stays off, the MLO network made from it is on air
+		if (w.be7000_mlo_off != '1') c.set('wireless', w['.name'], 'disabled', g?.on ? '0' : '1');
 	});
 	return null;
 }
@@ -413,7 +414,7 @@ function apply_iot(c, conn, n) {
 		if (!match(w['.name'], /^miwrt_iot_/)) return;
 		c.set('wireless', w['.name'], 'ssid', n.ssid);
 		c.set('wireless', w['.name'], 'key', n.key);
-		c.set('wireless', w['.name'], 'disabled', '0');
+		if (w.be7000_mlo_off != '1') c.set('wireless', w['.name'], 'disabled', '0');
 	});
 	if (n.internet === false) c.delete('firewall', 'miwrt_iot_wan');
 	else if (c.get('firewall', 'miwrt_iot_wan') != 'forwarding') {
@@ -562,7 +563,7 @@ export function apply(b) {
 export function scan_start(b) {
 	if (state() != 'pending') return err(null, 'This router is already set up. Change its settings in the web interface.');
 	let cc = b?.country;
-	if (type(cc) != 'string' || !match(cc, /^[A-Z]{2}$/)) return err('region', 'Choose the country the router is in.');
+	if (type(cc) != 'string' || !match(cc, /^[A-Z]{2}$/s)) return err('region', 'Choose the country the router is in.');
 	let j = channels.job();
 	if (j?.state == 'running' && time() - (j.time ?? 0) < 60) return { ok: true, id: j.id, country: j.country };
 	let id = join('-', clock());

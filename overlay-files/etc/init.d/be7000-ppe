@@ -1,6 +1,6 @@
 #!/bin/sh /etc/rc.common
-# Copy the PPE bridge offload choice into /etc/modules.conf before
-# /etc/init.d/boot (START=10) loads the modules.
+# Give the PPE driver the bridge offload choice before the network starts
+# (START=20) and the ports join the bridge.
 START=09
 
 boot() {

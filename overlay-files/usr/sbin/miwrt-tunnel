@@ -28,25 +28,43 @@ function sh(cmd) {
 	return system(cmd) == 0;
 }
 
+/* Do the rules have to be there? Also when the VPN is switched on but Xray is missing, as after an
+   update that did not keep the added packages: then the devices on the VPN wait, see hold(). */
 function wanted() {
-	return tunnel.engine_installed() && tunnel.wanted(tunnel.conf());
+	let c = tunnel.conf();
+	return tunnel.wanted(c) && (tunnel.engine_installed() || tunnel.engine_missing(c));
 }
 
 function cleanup() {
+	tunnel.held(false);
 	tunnel.nft_clear();
 	tunnel.route_off();
 	return 0;
 }
 
 /* The rules and the route without Xray behind them: devices on the VPN have no internet rather than
-   going out directly. Removed when the VPN is switched off. */
+   going out directly. Removed when the VPN is switched off. False when no rules can be loaded at all. */
 function hold() {
 	tunnel.route_on();
-	if (tunnel.nft_apply(tunnel.conf())) cleanup();
+	if (!tunnel.nft_apply(tunnel.conf()) || !tunnel.nft_apply(tunnel.conf(), true)) return true;
+	cleanup();
+	return false;
 }
+
+const NOT_HELD = 'The router could not set up the firewall rules for the VPN: the devices that use it go out directly, without the VPN.';
 
 function prepare() {
 	let c = tunnel.conf();
+	if (tunnel.engine_missing(c)) {
+		warn('miwrt-tunnel: the VPN is switched on but Xray is not installed\n');
+		let held = hold();
+		hub.locked(() => hub.add_alert('internet', 'The VPN needs Xray', held
+			? 'The VPN is switched on, but Xray is not installed (an update can remove it). The devices that use the VPN have no internet until Xray is back or you switch the VPN off, both on the VPN page. After an update the router installs Xray again by itself.'
+			: NOT_HELD, 'critical', 'vpn-no-engine', 86400));
+		tunnel.held(true);
+		return 1;
+	}
+	tunnel.held(false);
 	if (!tunnel.engine_installed() || !tunnel.wanted(c)) {
 		cleanup();
 		return 1;
@@ -54,16 +72,15 @@ function prepare() {
 	let err = tunnel.write_config(c);
 	if (err) {
 		warn(`miwrt-tunnel: ${err}\n`);
-		hub.locked(() => hub.add_alert('internet', 'VPN could not start', err, 'warning'));
-		hold();
+		hub.locked(() => hub.add_alert('internet', 'VPN could not start', hold() ? err : NOT_HELD, 'warning'));
 		return 1;
 	}
 	tunnel.route_on();
 	err = tunnel.nft_apply(c);
 	if (err) {
 		warn(`miwrt-tunnel: firewall rules: ${err}\n`);
-		hub.locked(() => hub.add_alert('internet', 'VPN could not start', 'The router could not set up the firewall rules for the VPN.', 'warning'));
-		cleanup();
+		hub.locked(() => hub.add_alert('internet', 'VPN could not start', hold()
+			? 'The router could not set up the firewall rules for the VPN. The devices that use it have no internet until you switch the VPN off.' : NOT_HELD, 'critical'));
 		return 1;
 	}
 	return 0;
@@ -127,6 +144,8 @@ function engine_remove() {
 	let pkgs = filter([ 'miwrt-xray', 'miwrt-xray-xz' ], p => sh(`apk info -e ${p} >/dev/null 2>&1`));
 	if (length(pkgs) && !sh(`apk del ${join(' ', pkgs)} >/tmp/miwrt/tunnel-install.log 2>&1`)) {
 		tunnel.job_step('failed', 'remove', 'Xray could not be removed.');
+		// it is still switched on, so its rules and the service come back
+		if (tunnel.wanted(tunnel.conf())) tunnel.apply();
 		return 1;
 	}
 	// "apk del xz" leaves BusyBox's stand-ins for the xz tools behind; this BusyBox may have no xz
@@ -138,13 +157,15 @@ function engine_remove() {
 	sh('rm -rf /tmp/miwrt-xray /tmp/miwrt/tunnel');
 	let c = tunnel.conf();
 	if (c.enabled) { c.enabled = false; tunnel.store(c); }
+	// again: until here the VPN counted as switched on, and a network change may have put the rules back
+	cleanup();
 	tunnel.job_step('done', 'removed');
 	hub.locked(() => hub.add_alert('internet', 'Xray removed', 'The VPN and the router link are off.', 'info'));
 	return 0;
 }
 
 function subs_update(id) {
-	if (id != null && !match(id, /^sub-[0-9a-f]{6}$/)) return 2;
+	if (id != null && !match(id, /^sub-[0-9a-f]{6}$/s)) return 2;
 	let err = tunnel.subs_update_job(id);
 	if (err) warn(`miwrt-tunnel: ${err}\n`);
 	return 0;

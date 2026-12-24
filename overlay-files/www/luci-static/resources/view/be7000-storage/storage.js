@@ -6,7 +6,7 @@
 
 var callStatus = rpc.declare({ object: 'be7000-storage', method: 'status' });
 var callList = rpc.declare({ object: 'be7000-storage', method: 'list' });
-var callUse = rpc.declare({ object: 'be7000-storage', method: 'use', params: ['device'] });
+var callUse = rpc.declare({ object: 'be7000-storage', method: 'use', params: ['device', 'id'] });
 var callRevert = rpc.declare({ object: 'be7000-storage', method: 'revert' });
 var callJob = rpc.declare({ object: 'be7000-storage', method: 'job' });
 var callResetStatus = rpc.declare({ object: 'be7000-storage', method: 'reset_status' });
@@ -191,7 +191,7 @@ return view.extend({
 		});
 	},
 
-	handleUse: function(dev, label) {
+	handleUse: function(dev, id, label) {
 		var self = this;
 		ui.showModal(_('Перенести /overlay на %s').format(dev), [
 			E('p', {}, _('Диск будет отформатирован, всё его содержимое пропадёт.')),
@@ -204,7 +204,7 @@ return view.extend({
 					'class': 'btn cbi-button-negative',
 					'click': function() {
 						ui.showModal(_('Переношу'), [E('p', { 'class': 'spinning' }, _('Форматирование и копирование, это может занять минуту'))]);
-						callUse(dev).then(function(res) {
+						callUse(dev, id).then(function(res) {
 							return (res && res.started) ? waitJob() : res;
 						}).then(function(res) {
 							ui.hideModal();
@@ -283,7 +283,7 @@ return view.extend({
 				else {
 					action = E('button', {
 						'class': 'btn cbi-button-action',
-						'click': function() { self.handleUse(d.device, d.model); }
+						'click': function() { self.handleUse(d.device, d.id, '%s, %s'.format(d.model || d.device, gb(d.size_mb))); }
 					}, _('Перенести сюда'));
 				}
 				table.appendChild(E('tr', { 'class': 'tr' }, [

@@ -49,19 +49,18 @@ If there is no wired network while Wi-Fi works, connect over Wi-Fi, collect the 
 
 dmesg | grep -i -E "10gbase-r|baser|xpcs|qca8084|link is"
 
-There is a failsafe mode. While the white LED blinks, press reset several times. The router comes up at 192.168.1.1 without settings and without a password, and you can collect a log there with logread, ip addr and dmesg.
+There is a failsafe mode. While the white LED blinks, press reset several times. Connect the computer to LAN1, the other ports do not work in this mode, and give it the address 192.168.1.2 with mask 255.255.255.0 by hand: there is no automatic address there. The router comes up at 192.168.1.1 without settings and without a password, and you can collect a log there with logread, ip addr and dmesg.
 
 If you compared the partition with the image using mtd verify and the checksums differ, that is normal. ubiformat writes the partition its own way, it never matches the file byte for byte.
 
 
 Boot log in flash
 
-The firmware writes its boot log to flash by itself. The dmesg output goes to the crash_syslog partition (mtd27), and if the kernel crashes, the last 64 KB of its output go to the crash partition (mtd26). Both can be read from the factory firmware. Go back to it and run two commands over SSH or telnet.
+The firmware writes its boot log to flash by itself. The dmesg output and the state of the network go to the crash_syslog partition (mtd27), several times during the first ten minutes. What the kernel prints when it crashes is not saved: the flash driver cannot write at that moment. The log can be read from the factory firmware. Go back to it and run this command over SSH or telnet.
 
 dd if=/dev/mtd27 bs=64k 2>/dev/null | strings > /tmp/bootlog.txt
-dd if=/dev/mtd26 bs=64k 2>/dev/null | strings > /tmp/oops.txt
 
-Attach these files to a GitHub issue. If the first one is empty, the system did not even get through the very start of the boot.
+The passwords of the network settings are left out of it, but addresses and device names are in it, so read it through first. Then attach the file to a GitHub issue. If it is empty, the system did not even get through the very start of the boot.
 
 
 Never do this

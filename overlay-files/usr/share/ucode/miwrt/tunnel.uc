@@ -26,6 +26,7 @@ const RATE = RUN + '/tunnel-rate.json';
 const SUBS_JOB = RUN + '/tunnel-subs';           // exists while subscriptions are being fetched
 const CHECKING = RUN + '/tunnel-checking';       // exists while a check started from the web page runs
 const APPLIED = RUN + '/tunnel-applied';         // touched by every change that restarts the service
+const HELD = RUN + '/tunnel-held';               // the devices on the VPN wait for Xray to be installed again
 export const XRAY = '/usr/bin/xray';
 export const TOOL = '/usr/sbin/miwrt-tunnel';
 const INIT = '/etc/init.d/miwrt-tunnel';
@@ -93,13 +94,13 @@ function urldec(s) {
 }
 
 function urlenc(s) {
-	return replace(`${s ?? ''}`, /[^A-Za-z0-9._~-]/g, (c) => sprintf('%%%02X', ord(c)));
+	return replace(`${s ?? ''}`, /[^A-Za-z0-9._~-]/gs, (c) => sprintf('%%%02X', ord(c)));
 }
 
 // standard or URL-safe base64, with or without padding
 function b64any(s) {
 	s = replace(trim(s ?? ''), /[\r\n\t ]/g, '');
-	if (!length(s) || match(s, /[^A-Za-z0-9+\/=_-]/)) return null;
+	if (!length(s) || match(s, /[^A-Za-z0-9+\/=_-]/s)) return null;
 	s = replace(replace(s, /-/g, '+'), /_/g, '/');
 	s = replace(s, /=+$/, '');
 	while (length(s) % 4) s += '=';
@@ -119,7 +120,7 @@ function clean_name(s, fallback) {
 
 function host_ok(h) {
 	return type(h) == 'string' && length(h) <= 253 &&
-		(match(h, /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/) != null || match(h, /^[0-9a-fA-F:.]+$/) != null && index(h, ':') >= 0);
+		(match(h, /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/s) != null || match(h, /^[0-9a-fA-F:.]+$/s) != null && index(h, ':') >= 0);
 }
 
 function port_ok(p) {
@@ -128,7 +129,7 @@ function port_ok(p) {
 }
 
 function ip2int(a) {
-	let m = match(a ?? '', /^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$/);
+	let m = match(a ?? '', /^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$/s);
 	if (!m) return null;
 	for (let i = 1; i <= 4; i++) if (+m[i] > 255) return null;
 	return ((+m[1]) << 24 | (+m[2]) << 16 | (+m[3]) << 8 | (+m[4])) & 0xffffffff;
@@ -139,12 +140,12 @@ function int2ip(n) {
 }
 
 export function cidr_ok(c) {
-	let m = match(c ?? '', /^([0-9.]+)\/([0-9]+)$/);
+	let m = match(c ?? '', /^([0-9.]+)\/([0-9]+)$/s);
 	return m && ip2int(m[1]) != null && +m[2] >= 8 && +m[2] <= 32;
 }
 
 function cidr_net(c) {
-	let m = match(c, /^([0-9.]+)\/([0-9]+)$/);
+	let m = match(c, /^([0-9.]+)\/([0-9]+)$/s);
 	let bits = +m[2], mask = bits ? (0xffffffff << (32 - bits)) & 0xffffffff : 0;
 	return { net: ip2int(m[1]) & mask, mask };
 }
@@ -230,10 +231,10 @@ function split_url(s) {
 	let sl = index(rest, '/');
 	if (sl >= 0) { path = substr(rest, sl); rest = substr(rest, 0, sl); }
 	let host = rest, port = null;
-	let v6 = match(rest, /^\[([0-9A-Fa-f:.]+)\](:([0-9]+))?$/);
+	let v6 = match(rest, /^\[([0-9A-Fa-f:.]+)\](:([0-9]+))?$/s);
 	if (v6) { host = v6[1]; port = v6[3]; }
 	else {
-		let hp = match(rest, /^([^:]+)(:([0-9]+))?$/);
+		let hp = match(rest, /^([^:]+)(:([0-9]+))?$/s);
 		if (!hp) return null;
 		host = hp[1]; port = hp[3];
 	}
@@ -267,8 +268,8 @@ function stream_from(s, p) {
 		s.pbk = p.pbk ?? p.password ?? null;
 		s.sid = p.sid ?? '';
 		s.spx = p.spx ?? null;
-		if (!s.pbk || !match(s.pbk, /^[A-Za-z0-9_-]{43}$/)) return 'This REALITY link has no valid public key (pbk).';
-		if (!match(s.sid, /^[0-9a-fA-F]{0,16}$/)) return 'This REALITY link has an invalid short ID (sid).';
+		if (!s.pbk || !match(s.pbk, /^[A-Za-z0-9_-]{43}$/s)) return 'This REALITY link has no valid public key (pbk).';
+		if (!match(s.sid, /^[0-9a-fA-F]{0,16}$/s)) return 'This REALITY link has an invalid short ID (sid).';
 	}
 	if (sec == 'tls') {
 		s.pcs = p.pcs ?? null;
@@ -321,10 +322,10 @@ export function parse_link(link) {
 			let body = b64any(h < 0 ? substr(link, 5) : substr(link, 5, h - 5));
 			let m = match(body ?? '', /^([^:]+):(.*)@([^@:]+|\[[0-9a-fA-F:]+\]):([0-9]+)$/s);
 			if (!m) return 'This Shadowsocks link cannot be read.';
-			s.method = lc(m[1]); s.password = m[2]; s.host = lc(replace(m[3], /^\[|\]$/g, '')); s.port = +m[4];
+			s.method = lc(m[1]); s.password = m[2]; s.host = lc(replace(m[3], /^\[|\]$/gs, '')); s.port = +m[4];
 			s.name = clean_name(h < 0 ? '' : urldec(substr(link, h + 1)), null);
 		}
-		if (!match(s.method, /^(aes-(128|256)-gcm|chacha20-(ietf-)?poly1305|xchacha20-(ietf-)?poly1305|2022-blake3-(aes-128-gcm|aes-256-gcm|chacha20-poly1305)|none|plain)$/))
+		if (!match(s.method, /^(aes-(128|256)-gcm|chacha20-(ietf-)?poly1305|xchacha20-(ietf-)?poly1305|2022-blake3-(aes-128-gcm|aes-256-gcm|chacha20-poly1305)|none|plain)$/s))
 			return `The Shadowsocks cipher "${s.method}" is not supported.`;
 		s.net = 'raw'; s.security = 'none';
 	}
@@ -366,9 +367,9 @@ export function parse_link(link) {
 
 	if (!host_ok(s.host)) return 'The server address in this link is not valid.';
 	if (!port_ok(s.port)) return 'The port in this link is not valid.';
-	if (s.proto in { vless: 1, vmess: 1 } && !match(s.uuid ?? '', /^[A-Za-z0-9_-]{1,64}$/)) return 'The user ID in this link is not valid.';
+	if (s.proto in { vless: 1, vmess: 1 } && !match(s.uuid ?? '', /^[A-Za-z0-9_-]{1,64}$/s)) return 'The user ID in this link is not valid.';
 	if (s.proto in { trojan: 1, shadowsocks: 1, hysteria2: 1 } && !length(s.password ?? '')) return 'This link has no password.';
-	if (s.flow && !match(s.flow, /^xtls-rprx-vision(-udp443)?$/)) return `The flow "${s.flow}" is not supported.`;
+	if (s.flow && !match(s.flow, /^xtls-rprx-vision(-udp443)?$/s)) return `The flow "${s.flow}" is not supported.`;
 	if (!s.name) s.name = `${s.host}:${s.port}`;
 	return s;
 }
@@ -642,11 +643,15 @@ export function nft_rules(c) {
 	return t;
 }
 
-export function nft_apply(c) {
+/* block: devices on the VPN get no further instead of being sent to Xray. For when the full rules are
+   refused, such as without the kernel's transparent proxy. */
+export function nft_apply(c, block) {
+	mkdir(RUN);   // early in the boot nothing else has made it yet
 	mkdir(DIR);
 	// a name of its own: the service and a network change can write at the same moment
 	let f = DIR + `/rules.${rand_hex(4)}.nft`;
-	writefile(f, 'table inet miwrt_tunnel\ndelete table inet miwrt_tunnel\n' + nft_rules(c));
+	writefile(f, 'table inet miwrt_tunnel\ndelete table inet miwrt_tunnel\n' +
+		(block ? replace(nft_rules(c), `meta mark set ${MARK} tproxy ip to :${TP_PORT} accept`, 'drop') : nft_rules(c)));
 	let out = hub.run(`nft -f ${f} 2>&1; echo "__RC:$?"`);
 	unlink(f);
 	let m = match(out, /__RC:([0-9]+)\s*$/);
@@ -692,6 +697,11 @@ function free_kb() {
 
 export function engine_installed() {
 	return access(XRAY) == true;
+}
+
+/* Is the VPN switched on while Xray is not there to run it? */
+export function engine_missing(c) {
+	return !engine_installed() && !!vpn_target(c);
 }
 
 /* Is the VPN installed and switched on (whether or not it works right now)? */
@@ -760,6 +770,7 @@ export function engine_remove() {
 
 /* Writes the Xray configuration for c. Returns an error text or null. */
 export function write_config(c) {
+	mkdir(RUN);
 	mkdir(DIR);
 	system([ 'chmod', '700', DIR ]);
 	let cfg = xray_config(c);
@@ -1057,7 +1068,7 @@ export function subs_update_now(id) {
 export function subs_action(b) {
 	if (b.action == 'add') {
 		let url = trim(b.url ?? '');
-		if (!match(url, /^https?:\/\/[^[:space:]'"]+$/) || length(url) > 1024) return 'Enter the subscription address (https://…).';
+		if (!match(url, /^https?:\/\/[^[:space:]'"]+$/s) || length(url) > 1024) return 'Enter the subscription address (https://…).';
 		let c = conf();
 		if (length(c.subscriptions) >= MAX_SUBS) return 'The router keeps up to 10 subscriptions.';
 		if (length(filter(c.subscriptions, s => s.url == url))) return 'This subscription is already in the list.';
@@ -1138,7 +1149,7 @@ export function test(b) {
 	if (!engine_installed()) return 'Install Xray first.';
 	let t = hub.load(TESTS, null);
 	if (t?.running && time() - (t.time ?? 0) < 120) return null;
-	let ids = (type(b?.ids) == 'array') ? filter(b.ids, i => type(i) == 'string' && match(i, /^[0-9a-f]{1,16}$/)) : null;
+	let ids = (type(b?.ids) == 'array') ? filter(b.ids, i => type(i) == 'string' && match(i, /^[0-9a-f]{1,16}$/s)) : null;
 	hub.save(TESTS, { running: true, time: time(), results: t?.results ?? {} });
 	system(`(${TOOL} test ${ids ? q(join(',', ids)) : ''}) >/dev/null 2>&1 </dev/null &`);
 	return null;
@@ -1178,7 +1189,7 @@ export function run_tests(ids) {
 		for (let i, s in list)
 			cmd += `(curl -s -o /dev/null -m 10 -x socks5h://127.0.0.1:${20100 + i} -w '${i} %{http_code} %{time_total}\\n' https://www.gstatic.com/generate_204 || echo '${i} 000 0') &\n`;
 		let out = hub.run(cmd + 'wait');
-		if (match(pid, /^[0-9]+$/)) system(`kill ${pid} 2>/dev/null`);
+		if (match(pid, /^[0-9]+$/s)) system(`kill ${pid} 2>/dev/null`);
 		unlink(f);
 		for (let line in split(out, '\n')) {
 			let m = match(line, /^([0-9]+) ([0-9]+) ([0-9.]+)/);
@@ -1349,7 +1360,7 @@ export function link_action(b) {
 		}
 		if (b.action == 'join') {
 			let o = decode_code(b.code, 'miwrt-link:');
-			if (!o || o.v != 1 || !host_ok(o.h) || !port_ok(o.p) || !match(o.pbk ?? '', /^[A-Za-z0-9_-]{43}$/) || !match(o.r ?? '', /^[0-9a-f-]{36}$/) || !match(o.u ?? '', /^[0-9a-f-]{36}$/))
+			if (!o || o.v != 1 || !host_ok(o.h) || !port_ok(o.p) || !match(o.pbk ?? '', /^[A-Za-z0-9_-]{43}$/s) || !match(o.r ?? '', /^[0-9a-f-]{36}$/s) || !match(o.u ?? '', /^[0-9a-f-]{36}$/s))
 				return 'This is not a valid router link code.';
 			let peer_lans = filter(type(o.lans) == 'array' ? o.lans : [], cidr_ok);
 			if (l) {
@@ -1441,10 +1452,22 @@ export function link_check() {
 	return r;
 }
 
+/* The devices on the VPN wait because Xray is missing: noted, so that the pass below starts the VPN
+   when Xray is back, whichever way it was installed. */
+export function held(on) {
+	if (!on) return unlink(HELD);
+	mkdir(RUN);
+	writefile(HELD, '');
+}
+
 /* From the 30 s pass: when a check is due, it runs in the background (it can take a few seconds). */
 export function tick() {
 	if (!access(CONF)) return;
 	let c = conf();
+	if (access(HELD) && engine_installed() && !job_running()) {
+		held(false);
+		if (wanted(c)) apply();
+	}
 	let due = subs_due();
 	if (service_running()) {
 		if (vpn_target(c)) {

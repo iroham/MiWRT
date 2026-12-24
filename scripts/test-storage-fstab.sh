@@ -412,6 +412,81 @@ run cmd_use "$DISK" 0 0
 grep -q '^mkfs' "$TMP/calls" && fail "use without --yes erased the disk"
 cmp -s "$LIVE/fstab" "$TMP/keep1" || fail "use without --yes changed fstab"
 
+# --- which disk it is -----------------------------------------------------------
+
+SYS="$TMP/sys"
+# $1 name  $2 USB port  $3 host number  $4 serial ("" for a stick without one)  $5 model
+fake_disk() {
+	local d="$SYS/devices/usb1/$2/$2:1.0/host$3/target$3:0:0/$3:0:0:0/block/$1"
+	rm -f "$SYS/class/block/$1" "$SYS/class/block/${1}1" "$SYS/class/block/${1}2"
+	mkdir -p "$d/${1}1" "$d/${1}2" "$SYS/class/block" "${d%/block/*}"
+	ln -s "${d%/block/*}" "$d/device" 2>/dev/null || true
+	echo "Maker" > "${d%/block/*}/vendor"; echo "$5" > "${d%/block/*}/model"
+	rm -f "$SYS/devices/usb1/$2/serial"; [ -z "$4" ] || echo "$4" > "$SYS/devices/usb1/$2/serial"
+	echo 60000000 > "$d/size"
+	echo 59990000 > "$d/${1}1/size"; echo 2048 > "$d/${1}1/start"; echo 1 > "$d/${1}1/partition"
+	echo 2 > "$d/${1}2/size"; echo 59992048 > "$d/${1}2/start"; echo 2 > "$d/${1}2/partition"
+	ln -s "$d" "$SYS/class/block/$1"; ln -s "$d/${1}1" "$SYS/class/block/${1}1"; ln -s "$d/${1}2" "$SYS/class/block/${1}2"
+}
+no_disks() { rm -rf "$SYS/devices" "$SYS/class/block"; }
+kept() { # $1 what
+	[ "$rc" != 0 ] || fail "use ($1) went ahead"
+	grep -q '^mkfs' "$TMP/calls" && fail "use ($1) erased the disk"
+	[ -e "$TMP/disk/old-file" ] || fail "use ($1): the disk lost its data"
+	[ ! -e "/tmp/extroot-fstab-before.$$" ] || fail "use ($1) left its copy of fstab in /tmp"
+	no_leftovers "use ($1)"
+}
+
+world plain plain
+no_disks; fake_disk sda 1-1 0 AAA Stick
+id=$(set -e; disk_id "$DISK")
+printf '%s\n' "$id" | grep -Eqx '[0-9a-f]{16}' || fail "no id for a disk: '$id'"
+[ "$(disk_id "$DISK")" = "$id" ] || fail "the id of a disk is not stable"
+[ "$(disk_id "$TMP/dev/sda")" != "$id" ] || fail "a disk and its partition have one id"
+[ -z "$(disk_id "$TMP/dev/sdq1")" ] || fail "a disk that is not there has an id"
+
+# the disk that was chosen
+run cmd_use "$DISK" 1 0 "$id"
+[ "$rc" = 0 ] || fail "use with the right id failed: $(cat "$TMP/out")"
+grep -q '^mkfs' "$TMP/calls" || fail "use with the right id did not format"
+
+# plugged out and in again, same port: still the same disk
+no_disks; fake_disk sda 1-1 7 AAA Stick
+[ "$(disk_id "$DISK")" = "$id" ] || fail "the same disk in the same port has another id"
+
+# another disk took the name; one without a serial number in another port;
+# the chosen one is gone; it was formatted elsewhere in the meantime
+for other in 1-1/BBB/Stick 1-1/AAA/Other 1-2/AAA/Stick 1-1//Stick; do
+	world plain plain; no_disks
+	fake_disk sda "${other%%/*}" 0 "$(echo "$other" | cut -d/ -f2)" "${other##*/}"
+	run cmd_use "$DISK" 1 0 "$id"
+	kept "another disk $other"
+	grep -q 'not the disk that was chosen' "$TMP/out" || fail "use did not say that it is another disk: $(cat "$TMP/out")"
+done
+world plain plain; no_disks; fake_disk sda 1-1 0 "" Stick; one=$(disk_id "$DISK")
+no_disks; fake_disk sda 1-2 0 "" Stick
+[ "$(disk_id "$DISK")" != "$one" ] || fail "two sticks without serial numbers in different ports have one id"
+world plain plain; no_disks
+run cmd_use "$DISK" 1 0 "$id"; kept "the disk is gone"
+world plain plain; no_disks; fake_disk sda 1-1 0 AAA Stick
+sed 's/UUID="0f3a/UUID="1f3a/' "$TMP/block.out" > "$TMP/block.new"; mv "$TMP/block.new" "$TMP/block.out"
+run cmd_use "$DISK" 1 0 "$id"; kept "another filesystem on it"
+
+# the container of an extended partition
+world plain plain; no_disks; fake_disk sda 1-1 0 AAA Stick
+[ -b "$TMP/dev/sda2" ] || mknod "$TMP/dev/sda2" b 7 98
+run cmd_use "$TMP/dev/sda2" 1 0
+kept "extended container"
+grep -q 'too small' "$TMP/out" || fail "use did not name the reason: $(cat "$TMP/out")"
+
+# the command line hands the id on, and does not accept a missing one
+sed -n '/^YES=0$/,$p' "$ROOT/overlay-files/usr/sbin/be7000-extroot" > "$TMP/extroot-main"
+cli() ( cmd_use() { echo "use|$1|$2|$3|$4"; }; set -- "$@"; . "$TMP/extroot-main" )
+[ "$(cli use /dev/sda1 --expect 0123456789abcdef --yes)" = "use|/dev/sda1|1|0|0123456789abcdef" ] || fail "the command line does not pass --expect: $(cli use /dev/sda1 --expect 0123456789abcdef --yes)"
+cli use /dev/sda1 --yes --expect 2>/dev/null && fail "--expect without an id was accepted"
+no_disks
+echo "disk identity: OK"
+
 # The live fstab cannot be made: stop before the disk is erased.
 world none plain
 mkdir -p "$LIVE/fstab"

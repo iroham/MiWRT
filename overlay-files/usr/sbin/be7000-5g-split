@@ -16,7 +16,8 @@
 # mlo runs the same two radios as split and joins them in one Wi-Fi 7
 # network (an MLD with a link on each radio). Every 5 GHz network gets an
 # MLO twin over both radios; the per-radio copies stay in the config, only
-# switched off, so going back restores them exactly. The twin runs WPA3
+# switched off. Going back brings them on again, with what was changed on
+# the MLO network meanwhile (see mlo_keep_edits). The twin runs WPA3
 # compatibility mode (sae-compat): the SAE-EXT-KEY and GCMP-256 that MLO
 # asks for go in an RSN Override element, WPA2 clients still join one
 # link. The lower radio may run 160 MHz: its link then waits a minute for
@@ -181,7 +182,7 @@ drop_extra() {
 }
 
 config_on() {
-	local r="$(main_radio)" low ch
+	local r="$(main_radio)" low ch i n o v
 	[ -n "$r" ] || { echo "no 5 GHz radio in /etc/config/wireless" >&2; return 1; }
 	uci set wireless.$r.radio=1
 	# the upper radio covers 144-177; ACS right after the firmware switch
@@ -202,12 +203,25 @@ config_on() {
 		done
 		uci set wireless.$low.radio=0
 		uci set wireless.$low.channel=36
+		# what the lower radio ran with the last time there were two
+		for o in channel htmode txpower; do
+			v="$(uci -q get be7000.wifi.low_$o)" || continue
+			# a channel only when the lower radio can start on it
+			[ $o != channel ] || case "$v" in 36|40|44|48|52|56|60|64) ;; *) continue ;; esac
+			uci set wireless.$low.$o="$v"
+		done
 		for i in $(ifaces_of $r); do
 			n=${i}_low
 			uci set wireless.$n=wifi-iface
-			uci -q show wireless.$i | sed -n "s/^wireless\.$i\.\([^=]*\)=\(.*\)$/\1 \2/p" | while read o v; do
+			uci -q show wireless.$i | sed -n "s/^wireless\.$i\.\([^=]*\)=\(.*\)$/\1 \2/p" | while read -r o v; do
 				[ "$o" = device ] && continue
-				eval "uci set wireless.$n.$o=$v"
+				# uci quotes the values for the shell; a list has several
+				eval "set -- $v"
+				if [ $# -gt 1 ]; then
+					for v; do uci add_list wireless.$n.$o="$v"; done
+				else
+					uci set wireless.$n.$o="$1"
+				fi
 			done
 			uci set wireless.$n.device=$low
 		done
@@ -218,11 +232,24 @@ config_on() {
 }
 
 config_off() {
-	local r="$(main_radio)" low i ch
+	local r="$(main_radio)" low i ch o v
 	[ -n "$r" ] || return 0
 	low="$(low_radio $r)"
 	if [ -n "$low" ]; then
-		for i in $(ifaces_of $low); do uci -q delete wireless.$i; done
+		uci -q get be7000.wifi >/dev/null || { touch /etc/config/be7000; uci set be7000.wifi=wifi; }
+		for o in channel htmode txpower; do
+			if v="$(uci -q get wireless.$low.$o)"; then uci set be7000.wifi.low_$o="$v"; else uci -q delete be7000.wifi.low_$o; fi
+		done
+		uci commit be7000
+		for i in $(ifaces_of $low); do
+			# a network added on the lower radio only goes on on the one radio; the copies
+			# config_on made (X_low of X) and wifi-detect's own switched-off one go
+			case $i in
+				*_low) uci -q get wireless.${i%_low} >/dev/null && { uci -q delete wireless.$i; continue; } ;;
+				default_*) [ "$(uci -q get wireless.$i.disabled)" = 1 ] && { uci -q delete wireless.$i; continue; } ;;
+			esac
+			uci set wireless.$i.device=$r
+		done
 		uci -q delete wireless.$low
 	fi
 	uci -q delete wireless.$r.radio
@@ -276,7 +303,7 @@ config_mlo_on() {
 		uci set wireless.$n=wifi-iface
 		uci add_list wireless.$n.device=$low
 		uci add_list wireless.$n.device=$r
-		for o in mode ssid key network hidden isolate macfilter maclist wmm; do
+		for o in mode ssid key network hidden isolate macfilter maclist wmm wpa_group_rekey; do
 			v="$(uci -q get wireless.$i.$o)" && uci set wireless.$n.$o="$v"
 		done
 		# WPA3 compatibility mode: WPA2/WPA3 in the base RSN element for
@@ -291,9 +318,14 @@ config_mlo_on() {
 			[ "$(uci -q get wireless.$o.disabled)" = 1 ] && continue
 			uci set wireless.$o.disabled=1
 			uci set wireless.$o.be7000_mlo_off=1
+			uci -q delete wireless.$o.be7000_off_with
 		done
 	done
 	[ -n "$(mlo_ifaces)" ] || { echo "no enabled 5 GHz access point to join" >&2; return 1; }
+	# no periodic group key renewal, see 97-miwrt-5g-group-rekey; also for one an older version made
+	for n in $(mlo_ifaces); do
+		uci -q get wireless.$n.wpa_group_rekey >/dev/null || uci set wireless.$n.wpa_group_rekey=0
+	done
 	# Do not start a neighbour scan while either MLO link is being created.
 	# On the lower radio it can collide with DFS CAC (-EBUSY). On the upper
 	# radio a scan vdev timeout makes ath12k restart the whole QCN9274.
@@ -307,9 +339,53 @@ config_mlo_on() {
 	led_follow mlo
 }
 
+# option $3 of network $1 the way it is in network $2
+mlo_copy() {
+	local v
+	uci -q delete wireless.$1.$3
+	if [ $3 = maclist ]; then
+		for v in $(uci -q get wireless.$2.$3); do uci add_list wireless.$1.$3="$v"; done
+	elif v="$(uci -q get wireless.$2.$3)"; then
+		uci set wireless.$1.$3="$v"
+	fi
+}
+
+# What was changed on the MLO network (name, password, network, hidden, client isolation, address
+# filter, WMM; nothing else) goes back to the networks it was made from: it is the one that was on air. The copy for the lower radio follows where it had the
+# same value; a value of its own stays. The encryption is not taken over, the MLO network's is
+# always the WPA3 compatibility mode.
+mlo_keep_edits() {
+	local n=$1 i=${1%_mlo} o new old
+	uci -q get wireless.$i >/dev/null || return 0
+	for o in ssid key network hidden isolate macfilter maclist wmm; do
+		new="$(uci -q get wireless.$n.$o)"
+		old="$(uci -q get wireless.$i.$o)"
+		[ "$new" = "$old" ] && continue
+		# a network always has a name, and a password unless it is open
+		case $o in ssid|key|network) [ -n "$new" ] || continue ;; esac
+		if uci -q get wireless.${i}_low >/dev/null && [ "$(uci -q get wireless.${i}_low.$o)" = "$old" ]; then
+			mlo_copy ${i}_low $n $o
+		fi
+		mlo_copy $i $n $o
+	done
+	# Switched off while it was MLO: off afterwards as well. be7000_off_with names the MLO network,
+	# so that the app's schedule, when that was what switched it off, finds the networks to switch
+	# on again at the end of its time (see wifi_schedule_tick in extras.uc).
+	if [ "$(uci -q get wireless.$n.disabled)" = 1 ]; then
+		for o in $i ${i}_low; do
+			[ "$(uci -q get wireless.$o.be7000_mlo_off)" = 1 ] || continue
+			uci -q delete wireless.$o.be7000_mlo_off
+			uci set wireless.$o.be7000_off_with=$n
+		done
+	fi
+}
+
 config_mlo_off() {
 	local i r low radio
-	for i in $(mlo_ifaces); do uci -q delete wireless.$i; done
+	for i in $(mlo_ifaces); do
+		mlo_keep_edits $i
+		uci -q delete wireless.$i
+	done
 	for i in $(mlo_parked); do
 		uci -q delete wireless.$i.disabled
 		uci -q delete wireless.$i.be7000_mlo_off
@@ -353,7 +429,12 @@ mlo_wait() {
 # check; if it still is not up, try 80 MHz once, then fall back to two
 # plain radios
 mlo_watch() {
-	local low
+	local low n on=""
+	# switched off, by hand or by the app's schedule: there is no link to wait for
+	for n in $(mlo_ifaces); do
+		[ "$(uci -q get wireless.$n.disabled)" = 1 ] || on=1
+	done
+	[ -n "$on" ] || return 0
 	mlo_wait 150 && return 0
 	low="$(low_radio "$(main_radio)")"
 	case "$(uci -q get wireless.$low.htmode)" in

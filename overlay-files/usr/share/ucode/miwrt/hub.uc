@@ -134,8 +134,8 @@ export function run(cmd) {
    'relay' (a relay holds the key), or null (neither is set up). */
 /* A relay is reached over https. Plain http is accepted only for one on the home network, by its address. */
 export function relay_ok(r) {
-	return match(r ?? '', /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/) != null
-		|| match(r ?? '', /^http:\/\/(10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))(\.[0-9]{1,3}){2,3}(:[0-9]{1,5})?$/) != null;
+	return match(r ?? '', /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/s) != null
+		|| match(r ?? '', /^http:\/\/(10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))(\.[0-9]{1,3}){2,3}(:[0-9]{1,5})?$/s) != null;
 };
 
 /* The relay a router uses when it has no push key of its own. Empty: none. A relay set in the settings wins. */
@@ -149,7 +149,7 @@ export function push_mode(p) {
 
 
 export function is_mac(s) {
-	return type(s) == 'string' && match(s, /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/) != null;
+	return type(s) == 'string' && match(s, /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/s) != null;
 };
 
 function is_private_mac(mac) {
@@ -163,15 +163,15 @@ function ip2int(ip) {
 }
 
 export function host_slug(name) {
-	let s = replace(trim(name ?? ''), /[^A-Za-z0-9]+/g, '-');
-	s = replace(s, /^-+|-+$/g, '');
+	let s = replace(trim(name ?? ''), /[^A-Za-z0-9]+/gs, '-');
+	s = replace(s, /^-+|-+$/gs, '');
 	return length(s) ? substr(s, 0, 48) : null;
 };
 
 function vendor_of(mac) {
 	if (is_private_mac(mac)) return null;
 	let prefix = replace(substr(mac, 0, 8), /:/g, '');
-	if (!match(prefix, /^[0-9a-f]{6}$/) || !stat(OUI)) return null;
+	if (!match(prefix, /^[0-9a-f]{6}$/s) || !stat(OUI)) return null;
 	let line = trim(run(`grep -m1 '^${prefix}' ${OUI}`));
 	return length(line) > 7 ? substr(line, 7) : null;
 }
@@ -273,7 +273,7 @@ function collect(conn) {
 	for (let dev in (lsdir('/sys/class/net') ?? [])) {
 		let addr = read_trim(`/sys/class/net/${dev}/address`);
 		if (addr) s.own[addr] = true;
-		if (!match(dev, /^[A-Za-z0-9_.-]+$/) || !stat(`/sys/class/net/${dev}/bridge`)) continue;
+		if (!match(dev, /^[A-Za-z0-9_.-]+$/s) || !stat(`/sys/class/net/${dev}/bridge`)) continue;
 		let ports = {};
 		for (let p in (lsdir(`/sys/class/net/${dev}/brif`) ?? []))
 			ports[int(substr(read_trim(`/sys/class/net/${dev}/brif/${p}/port_no`), 2), 16)] = p;
@@ -317,7 +317,7 @@ function collect(conn) {
 // ---------- talking to a linked ad blocker (used by the device list and the protection screens) ----------
 
 export function ag_call(cfg, path, payload) {
-	if (!cfg || !match(cfg.url ?? '', /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/)) return { code: 0, error: 'No ad blocker is linked.' };
+	if (!cfg || !match(cfg.url ?? '', /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/s)) return { code: 0, error: 'No ad blocker is linked.' };
 	let id = hexenc(open('/dev/urandom', 'r').read(6));
 	let errf = `${RUN}/ag-${id}.err`, bodyf = null;
 	let cmd = `uclient-fetch -T 8 -O - --no-check-certificate --header='Authorization: Basic ${b64enc(cfg.username + ':' + cfg.password)}'`;
@@ -345,7 +345,7 @@ function adblock_client(mac, ip, label) {
 	let name = 'MiWRT ' + mac;
 	ag_call(cfg, '/control/clients/delete', { name });   // fine if it did not exist
 	if (!ip) return null;
-	if (!match(ip, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/)) return 'This device has no usable address.';
+	if (!match(ip, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/s)) return 'This device has no usable address.';
 	let r = ag_call(cfg, '/control/clients/add', { name, ids: [ ip ], use_global_settings: false, filtering_enabled: false,
 		parental_enabled: false, safebrowsing_enabled: false, safesearch_enabled: false, use_global_blocked_services: true,
 		blocked_services: [], upstreams: [], tags: [] });
@@ -364,7 +364,7 @@ export function settings() {
 };
 
 function minutes_of(hhmm) {
-	let m = match(hhmm ?? '', /^([01][0-9]|2[0-3]):([0-5][0-9])$/);
+	let m = match(hhmm ?? '', /^([01][0-9]|2[0-3]):([0-5][0-9])$/s);
 	return m ? (+m[1]) * 60 + (+m[2]) : null;
 }
 
@@ -672,7 +672,7 @@ export function set_leds(on) {
 		}
 	} else if (stat(ETC + '/leds-off')) {
 		for (let x in load(ETC + '/leds.saved', [])) {
-			if (!match(x.led, /^[A-Za-z0-9:._-]+$/) || !stat(`/sys/class/leds/${x.led}`)) continue;
+			if (!match(x.led, /^[A-Za-z0-9:._-]+$/s) || !stat(`/sys/class/leds/${x.led}`)) continue;
 			writefile(`/sys/class/leds/${x.led}/trigger`, x.trigger);
 			if (x.trigger == 'none') writefile(`/sys/class/leds/${x.led}/brightness`, x.brightness);
 		}
@@ -780,13 +780,13 @@ export function set_watchdog(on) {
 
 function apply_hosts(db) {
 	let c = cursor(), old = [];
-	c.foreach('dhcp', 'host', s => { if (match(s['.name'], /^miwrt_h_[0-9a-f]{12}$/)) push(old, s['.name']); });
+	c.foreach('dhcp', 'host', s => { if (match(s['.name'], /^miwrt_h_[0-9a-f]{12}$/s)) push(old, s['.name']); });
 	let manual = {};
 	c.foreach('dhcp', 'host', s => { if (!match(s['.name'], /^miwrt_h_/)) for (let m in (type(s.mac) == 'array' ? s.mac : [ s.mac ])) if (m) manual[lc(m)] = true; });
 	for (let sid in old) c.delete('dhcp', sid);
 	for (let mac, d in db) {
 		let slug = d.custom_name ? host_slug(d.custom_name) : null;
-		let fixed = (d.fixed_ip && match(d.fixed_ip, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/)) ? d.fixed_ip : null;
+		let fixed = (d.fixed_ip && match(d.fixed_ip, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/s)) ? d.fixed_ip : null;
 		if ((!slug && !fixed) || !is_mac(mac) || manual[mac]) continue;   // a lease made by hand in LuCI keeps its own settings
 		let sid = 'miwrt_h_' + replace(mac, /:/g, '');
 		c.set('dhcp', sid, 'host');
@@ -806,7 +806,9 @@ function update_device_unlocked(mac, b, s) {
 	if (!d) return 'unknown device';
 	let hosts = false, block = false;
 	if ('name' in b) {
-		let n = (type(b.name) == 'string' && length(trim(b.name))) ? substr(trim(b.name), 0, 60) : null;
+		// no line break: the name ends up in the settings of the address service
+		let n = type(b.name) == 'string' ? trim(replace(b.name, /[[:cntrl:]]/g, ' ')) : '';
+		n = length(n) ? substr(n, 0, 60) : null;
 		if (n != d.custom_name) hosts = true;
 		if (n) d.custom_name = n; else delete d.custom_name;
 	}
@@ -1013,7 +1015,7 @@ export function boot() {
 const ADBLOCK = ETC + '/adblock.json';
 
 function is_domain(d) {
-	return type(d) == 'string' && length(d) <= 253 && match(d, /^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?)+$/) != null;
+	return type(d) == 'string' && length(d) <= 253 && match(d, /^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?)+$/s) != null;
 }
 
 
@@ -1172,7 +1174,7 @@ export function ag_status(cfg) {
 export function protection_connect(b) {
 	let url = replace(trim(b.url ?? ''), /\/+$/, '');
 	if (!match(url, /^https?:\/\//)) url = 'http://' + url;
-	if (!match(url, /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/)) return 'That address does not look right. Use something like 192.168.1.2 or 192.168.1.2:3000.';
+	if (!match(url, /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/s)) return 'That address does not look right. Use something like 192.168.1.2 or 192.168.1.2:3000.';
 	if (type(b.username) != 'string' || !length(b.username) || type(b.password) != 'string') return 'Enter the ad blocker\'s user name and password.';
 	if (match(b.username, /[:\n\r]/) || match(b.password, /[\n\r]/)) return 'The user name or password contains characters that cannot be used.';
 	let cfg = { provider: 'adguard', where: 'network', url, username: b.username, password: b.password };
@@ -1277,7 +1279,7 @@ export function protection_list_action(b) {
 	if (b.action == 'refresh') {
 		r = ag_call(cfg, '/control/filtering/refresh', { whitelist: false });
 	} else {
-		if (type(b.url) != 'string' || length(b.url) > 508 || !match(b.url, /^https?:\/\/[^[:space:]'"<>]{4,}$/)) return 'A list needs a web address that starts with http:// or https://.';
+		if (type(b.url) != 'string' || length(b.url) > 508 || !match(b.url, /^https?:\/\/[^[:space:]'"<>]{4,}$/s)) return 'A list needs a web address that starts with http:// or https://.';
 		if (b.action == 'add')
 			r = ag_call(cfg, '/control/filtering/add_url', { name: substr(trim(b.name ?? '') || 'Custom list', 0, 80), url: b.url, whitelist: false });
 		else if (b.action == 'remove')
@@ -1314,7 +1316,7 @@ export function protection_rule_action(b) {
 export function protection_log(which, search) {
 	let q = '/control/querylog?limit=150&response_status=' + (which == 'blocked' ? 'filtered' : 'all');
 	if (search != null && length(search)) {
-		if (!match(search, /^[A-Za-z0-9._-]{1,100}$/)) return { error: 'Search for part of a domain, letters, digits and dots only.' };
+		if (!match(search, /^[A-Za-z0-9._-]{1,100}$/s)) return { error: 'Search for part of a domain, letters, digits and dots only.' };
 		q += '&search=' + search;
 	}
 	let r = ag_call(ag(), q);
@@ -1352,7 +1354,7 @@ function random_token() {
 }
 
 export function token_ok(tok) {
-	if (type(tok) != 'string' || !match(tok, /^[0-9a-f]{64}$/)) return false;
+	if (type(tok) != 'string' || !match(tok, /^[0-9a-f]{64}$/s)) return false;
 	return (digest.sha256(tok) in load(TOKENS, {}));
 };
 
@@ -1360,7 +1362,7 @@ export function mint_token(name, ip) {
 	let tok = random_token();
 	locked(() => {
 		let all = load(TOKENS, {});
-		all[digest.sha256(tok)] = { name: replace(substr(name ?? 'iPhone', 0, 40), /[^ -~]/g, '?'), created: time(), ip };
+		all[digest.sha256(tok)] = { name: replace(substr(name ?? 'iPhone', 0, 40), /[^ -~]/gs, '?'), created: time(), ip };
 		save_private(TOKENS, all);
 	});
 	return tok;
@@ -1376,15 +1378,15 @@ export function phones(current) {
 
 /* Remember where Apple delivers notifications for the phone that holds this access key. */
 export function push_register(tok, b) {
-	if (type(b.token) != 'string' || !match(b.token, /^[0-9a-f]{64,200}$/)) return 'That is not a notification address.';
+	if (type(b.token) != 'string' || !match(b.token, /^[0-9a-f]{64,200}$/s)) return 'That is not a notification address.';
 	return locked(() => {
 		let all = load(TOKENS, {}), h = digest.sha256(tok);
 		if (!(h in all)) return 'unknown phone';
 		all[h].apns = { token: b.token, env: b.env == 'production' ? 'production' : 'sandbox' };
 		// the phone's own key: alert text is encrypted with it, so only that phone can read it
-		if (type(b.key) == 'string' && match(b.key, /^[0-9a-f]{128}$/)) all[h].apns.key = b.key;
+		if (type(b.key) == 'string' && match(b.key, /^[0-9a-f]{128}$/s)) all[h].apns.key = b.key;
 		// a random value the phone made: the relay accepts notifications for this phone only with it
-		if (type(b.sender) == 'string' && match(b.sender, /^[0-9a-f]{64}$/)) all[h].apns.sender = b.sender;
+		if (type(b.sender) == 'string' && match(b.sender, /^[0-9a-f]{64}$/s)) all[h].apns.sender = b.sender;
 		save_private(TOKENS, all);
 		return null;
 	});
@@ -1414,7 +1416,7 @@ export function history() {
 };
 
 export function revoke_phone(id) {
-	if (type(id) != 'string' || !match(id, /^[0-9a-f]{12}$/)) return 'unknown phone';
+	if (type(id) != 'string' || !match(id, /^[0-9a-f]{12}$/s)) return 'unknown phone';
 	return locked(() => {
 		let all = load(TOKENS, {}), hit = filter(keys(all), h => substr(h, 0, 12) == id);
 		if (!length(hit)) return 'unknown phone';
@@ -1436,7 +1438,7 @@ function fails_now(ip) {
 		let f = filter(type(v) == 'array' ? v : [], t => now - t < 600);
 		if (length(f)) per[k] = f;
 	}
-	let who = match(ip ?? '', /^[0-9A-Fa-f.:]{2,45}$/) ? ip : 'unknown';
+	let who = match(ip ?? '', /^[0-9A-Fa-f.:]{2,45}$/s) ? ip : 'unknown';
 	return { all, per, who, now, blocked: length(per[who] ?? []) >= 5 || length(all) >= 40 };
 }
 
@@ -1491,7 +1493,7 @@ function hmac_sha256(key_hex, msg) {
 function admin_hash() {
 	for (let line in split(readfile('/etc/shadow') ?? '', '\n')) {
 		let f = split(line, ':');
-		if (f[0] == 'root') return match(f[1] ?? '', /^\$(1|5|6)\$([A-Za-z0-9.\/=]+\$){1,2}[A-Za-z0-9.\/]{20,90}$/) ? f[1] : null;
+		if (f[0] == 'root') return match(f[1] ?? '', /^\$(1|5|6)\$([A-Za-z0-9.\/=]+\$){1,2}[A-Za-z0-9.\/]{20,90}$/s) ? f[1] : null;
 	}
 	return null;
 }
@@ -1499,9 +1501,9 @@ function admin_hash() {
 /* SHA-256 of the certificate the app sees when it talks to this router, in hex. */
 function own_fingerprint() {
 	let cert = cursor().get('uhttpd', 'main', 'cert') ?? '/etc/uhttpd.crt';
-	if (!match(cert, /^\/[A-Za-z0-9._\/-]+$/)) return null;
+	if (!match(cert, /^\/[A-Za-z0-9._\/-]+$/s)) return null;
 	let out = trim(run(`(openssl x509 -in ${cert} -outform DER 2>/dev/null || openssl x509 -inform DER -in ${cert} -outform DER 2>/dev/null) | sha256sum | cut -c1-64`));
-	return match(out, /^[0-9a-f]{64}$/) && out != 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' ? out : null;
+	return match(out, /^[0-9a-f]{64}$/s) && out != 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' ? out : null;
 }
 
 export function pair_start(ip) {
@@ -1524,8 +1526,8 @@ export function pair_finish(b, ip) {
 	return locked(() => {
 		let f = fails_now(ip);
 		if (f.blocked) return TOO_MANY;
-		if (type(b?.sid) != 'string' || !match(b.sid, /^[0-9a-f]{24}$/) || type(b.nonce) != 'string' || !match(b.nonce, /^[0-9a-f]{64}$/)
-			|| type(b.proof) != 'string' || !match(b.proof, /^[0-9a-f]{64}$/)) return { code: 400, error: 'bad request' };
+		if (type(b?.sid) != 'string' || !match(b.sid, /^[0-9a-f]{24}$/s) || type(b.nonce) != 'string' || !match(b.nonce, /^[0-9a-f]{64}$/s)
+			|| type(b.proof) != 'string' || !match(b.proof, /^[0-9a-f]{64}$/s)) return { code: 400, error: 'bad request' };
 		let all = load(PAIRING, {}), s = type(all) == 'object' ? all[b.sid] : null;
 		if (s) { delete all[b.sid]; save_private(PAIRING, all); }   // one try per start
 		if (!s || (s.exp ?? 0) < f.now) return { code: 410, error: 'Pairing took too long. Try again.' };

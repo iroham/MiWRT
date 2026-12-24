@@ -1,7 +1,16 @@
 #!/bin/sh /etc/rc.common
 # MiWRT app service: status collector plus the network announcement the app looks for.
 START=96
+STOP=5
 USE_PROCD=1
+
+# The router is being switched off or restarted on purpose: the note that it is
+# running goes, so that the next start does not report a power cut or a crash
+# (health_tick in extras.uc).
+shutdown() {
+	rm -f /etc/.miwrt_running
+	stop
+}
 
 boot() {
 	# a router that was made an access point and restarted before it had an address from the main

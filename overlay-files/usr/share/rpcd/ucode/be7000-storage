@@ -70,11 +70,16 @@ return {
 		status: query('status'),
 		list: query('list'),
 		use: {
-			args: { device: '' },
+			args: { device: '', id: '' },
 			call: function(req) {
 				let dev = req.args?.device ?? '';
 				if (!length(dev))
 					return { ok: false, output: 'device is required' };
+				// the id the list gave for this disk; a page from before an
+				// update does not send one
+				let id = req.args?.id ?? '';
+				if (!match(id, /^[0-9a-f]{16}$/s))
+					return { ok: false, output: 'the disk was not identified, load the page again' };
 				if (access(BIN) != true)
 					return { ok: false, output: 'be7000-extroot not found' };
 				if (access(JOB_LOG) && !access(JOB_RC))
@@ -82,7 +87,7 @@ return {
 				unlink(JOB_RC);
 				// Formatting and copying outlast the LuCI request timeout, so
 				// the job runs detached and the page polls "job" for the result.
-				let cmd = `${shellquote(BIN)} use ${shellquote(dev)} --yes`;
+				let cmd = `${shellquote(BIN)} use ${shellquote(dev)} --expect ${shellquote(id)} --yes`;
 				let fd = popen(`(${cmd} >${JOB_LOG} 2>&1; echo $? >${JOB_RC}) </dev/null >/dev/null 2>&1 &`, 'r');
 				if (fd)
 					fd.close();

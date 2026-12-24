@@ -1,0 +1,26 @@
+#!/bin/sh /etc/rc.common
+# Bring back the packages the user had added, after an update (see
+# /lib/functions/miwrt-packages.sh). The BE7000 has be7000-romsync for this,
+# which also deals with settings that outlive an update; this script is for
+# the other routers.
+START=96
+
+ROM=/rom
+DB=/lib/apk/db
+DB_ROM=$ROM/lib/apk/db
+WORLD=/etc/apk/world
+WORLD_ROM=$ROM/etc/apk/world
+PENDING=/etc/miwrt/packages.pending
+TAG=miwrt-packages
+# Nearly all packages come from OpenWrt's own feeds here: a package only
+# counts as gone while those and ours both answer.
+FEED_HOST='iroham.github.io/MiWRT\|downloads.openwrt.org'
+
+. "${IPKG_INSTROOT}/lib/functions/miwrt-packages.sh"
+
+start() {
+	[ -s "$WORLD_ROM" ] || return 0
+	repair_db
+	take_wanted
+	reinstall_pending
+}

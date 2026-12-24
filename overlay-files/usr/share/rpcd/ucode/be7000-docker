@@ -29,7 +29,7 @@ function have_docker() {
 // A stack is a directory with a compose file, which is how compose itself
 // wants to be driven: the directory name becomes the project name.
 function stack_dir(name) {
-	if (!match(name, /^[a-zA-Z0-9_-]{1,40}$/))
+	if (!match(name, /^[a-zA-Z0-9_-]{1,40}$/s))
 		return null;
 	return `${STACKS}/${name}`;
 }
