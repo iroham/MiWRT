@@ -124,6 +124,18 @@ sleep() { naps=$((naps + 1)); [ $naps != 3 ] || { uci set wireless.${O}_mlo.disa
 mlo_watch || fail "switched off during the wait counts as failed"
 [ $naps = 3 ] && [ ! -e "$T/waits" ] || fail "goes on waiting for a network that was switched off"
 is ${O}_mlo.mlo 1 "the MLO network, switched off during the wait"
+# the same while it tries the lower radio at 80 MHz: that says nothing about 160 MHz
+uci -q delete wireless.${O}_mlo.disabled; uci set wireless.radio1_low.htmode=EHT160; uci commit wireless
+mlo_wait() { [ $1 != 60 ] || { uci set wireless.${O}_mlo.disabled=1; uci commit wireless; return 0; }; return 1; }
+mlo_watch 2>/dev/null || fail "switched off at 80 MHz counts as failed"
+is radio1_low.htmode EHT160 "the lower radio after it was switched off at 80 MHz"
+uci -q get wireless.radio1_low.be7000_htmode && fail "the note of the narrowed radio stays"
+# 80 MHz helps: it stays, with the note
+uci -q delete wireless.${O}_mlo.disabled; uci commit wireless
+mlo_wait() { [ $1 = 60 ]; }
+mlo_watch 2>/dev/null || fail "80 MHz works and counts as failed"
+is radio1_low.htmode EHT80 "the lower radio, 80 MHz works"; is radio1_low.be7000_htmode EHT160 "the note of its width"
+low_width_back radio1_low; uci commit wireless
 unset -f sleep; mlo_wait() { echo wait >> "$T/waits"; return 1; }
 uci -q delete wireless.${O}_mlo.disabled; uci commit wireless
 mlo_watch 2>/dev/null && fail "a failed MLO counts as working"

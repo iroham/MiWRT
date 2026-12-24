@@ -55,6 +55,7 @@ updated() {
 	U
 	printf '#!/bin/sh\necho "dnsmasq $1" >> %s/calls\n' "$T" > "$T/bin/init-dnsmasq"
 	printf '#!/bin/sh\nexit 0\n' > "$T/bin/nslookup"
+	printf '#!/bin/sh\necho "apk $*" >> %s/calls\n' "$T" > "$T/bin/apk"
 	cat > "$T/bin/self" <<-U
 	#!/bin/sh
 	exec "$UCODE" -L "$T/lib/*.uc" -L "$UCODE_LIB/*.so" "$T/miwrt-adguard" "\$@"
@@ -95,6 +96,12 @@ grep -q 'switched off' "$T/alerts" && [ -e "$M/adblock.json" ] || fail "it does 
 # installed again, and the power went before DNS was handed over
 updated; echo adguardhome > "$M/packages.pending"; "$T/bin/self" boot; : > "$T/bin/AdGuardHome"; "$T/bin/self" boot; settle "power cut"
 [ "$(cat "$T/port")" = 54 ] || fail "power cut: DNS did not go to AdGuard Home"
+
+# removed in the app while it waits to be installed again: it must not come back
+updated; printf '%s\n' miwrt-xray adguardhome > "$M/packages.pending"; "$T/bin/self" boot; "$T/bin/self" remove
+[ "$(cat "$M/packages.pending")" = miwrt-xray ] || fail "removed while it waits: still on the list"
+[ ! -e "$M/adguard-back" ] && [ ! -e "$M/adblock.json" ] && [ ! -e "$M/adguard-ours" ] || fail "removed while it waits: something of it stays"
+grep -q '^apk --wait 120 del adguardhome' "$T/calls" || fail "removed while it waits: an install under way is not undone"
 
 # nobody brings it back: as before, everything of it is taken away
 updated; "$T/bin/self" boot

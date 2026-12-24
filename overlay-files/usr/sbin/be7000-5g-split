@@ -380,6 +380,13 @@ mlo_keep_edits() {
 	fi
 }
 
+# the lower radio's own width, which mlo_watch had to narrow
+low_width_back() {
+	uci -q get wireless.$1.be7000_htmode >/dev/null || return 0
+	uci set wireless.$1.htmode="$(uci -q get wireless.$1.be7000_htmode)"
+	uci -q delete wireless.$1.be7000_htmode
+}
+
 config_mlo_off() {
 	local i r low radio
 	for i in $(mlo_ifaces); do
@@ -399,10 +406,7 @@ config_mlo_off() {
 			uci -q delete wireless.$radio.be7000_noscan
 		fi
 	done
-	if [ -n "$low" ] && uci -q get wireless.$low.be7000_htmode >/dev/null; then
-		uci set wireless.$low.htmode="$(uci -q get wireless.$low.be7000_htmode)"
-		uci -q delete wireless.$low.be7000_htmode
-	fi
+	[ -z "$low" ] || low_width_back $low
 	uci commit wireless
 	led_follow off
 }
@@ -440,7 +444,7 @@ mlo_wait() {
 # check; if it still is not up, try 80 MHz once, then fall back to two
 # plain radios
 mlo_watch() {
-	local low
+	local low rc
 	mlo_on || return 0
 	mlo_wait 150 && return 0
 	low="$(low_radio "$(main_radio)")"
@@ -451,7 +455,14 @@ mlo_watch() {
 		uci set wireless.$low.htmode=EHT80
 		uci commit wireless
 		wifi up
-		mlo_wait 60 && return 0 ;;
+		mlo_wait 60; rc=$?
+		# switched off meanwhile: 80 MHz has not shown that it helps
+		if ! mlo_on; then
+			low_width_back $low
+			uci commit wireless
+			return 0
+		fi
+		[ $rc = 0 ] && return 0 ;;
 	esac
 	# A firmware recovery can finish after hostapd has already given up on
 	# one of the links. Start the configured MLD once more before falling

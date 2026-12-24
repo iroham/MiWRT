@@ -27,6 +27,7 @@ INITD=/etc/init.d
 RCD=/etc/rc.d
 FILES_LOCK=/tmp/miwrt-packages.lock
 FAILED=/tmp/miwrt-packages.failed
+NO_ROOM=/tmp/miwrt-packages.noroom
 
 # Change files in /etc/miwrt only while no backup is being packed: tar gives
 # up when a file on its list is gone, and the update with it. The hook in
@@ -168,12 +169,13 @@ services_to_keep_off() {
 	done
 }
 
-# Room a package needs on /overlay before it is tried, in KB
+# Room a package needs on /overlay before it is tried, in KB. AdGuard Home's
+# package has 12 MB; the 32 MB the app asks for are for a first install
 room_for() {
 	case "$1" in
 	miwrt-xray|miwrt-tailscale|tailscale) echo 16384 ;;
 	miwrt-xray-xz) echo 9216 ;;
-	adguardhome) echo 32768 ;;
+	adguardhome) echo 20480 ;;
 	*) echo 3072 ;;
 	esac
 }
@@ -196,7 +198,7 @@ feeds_answer() {
 # Install what is noted in $PENDING; the feeds have answered. What fails stays
 # noted for the next start.
 install_pending() {
-	local p left="" first="" gone="" stale="" free need=16384 off log=/tmp/be7000-reinstall.log
+	local p left="" first="" gone="" stale="" wanted free need=16384 off log=/tmp/be7000-reinstall.log
 	off=$(services_to_keep_off "$SERVICES_OFF")
 	# A new OpenWrt base renames libraries (libubox20260523 and the like
 	# carry their ABI date), so the old names are not in the new feed and
@@ -233,9 +235,14 @@ install_pending() {
 		logger -t "$TAG" "removed from the world file, not in any feed:$stale"
 	fi
 	: > "$FAILED"
+	: > "$NO_ROOM"
 	: > "$log"
 	for p in $first; do
 		install_one "$p"
+	done
+	wanted=$left left=""
+	for p in $wanted; do
+		still_wanted "$p" && left="$left $p"
 	done
 	free=$(free_kb)
 	if [ -n "$left" ] && { [ "${free:-0}" -lt "$need" ] || ! apk --wait 120 add $left >>"$log" 2>&1; }; then
@@ -251,22 +258,52 @@ install_pending() {
 		"$INITD/$p" stop
 		logger -t "$TAG" "$p stays switched off, as before the update"
 	done >/dev/null 2>&1
-	if [ -s "$FAILED" ]; then
-		files_locked put_list "$PENDING" < "$FAILED"
+	files_locked keep_failed
+	no_room_alert
+	if [ -s "$PENDING" ]; then
 		logger -t "$TAG" "reinstalled after image change, except (retry next boot): $(tr '\n' ' ' < "$PENDING")"
 	else
-		files_locked rm -f "$PENDING" "$SERVICES_OFF"
 		logger -t "$TAG" "reinstalled after image change:$first$left"
 	fi
-	rm -f "$FAILED"
+	rm -f "$FAILED" "$NO_ROOM"
+}
+
+# The app takes a package off the list when it is removed there in the meantime
+still_wanted() {
+	tr ' ' '\n' < "$PENDING" 2>/dev/null | grep -qxF "$1"
+}
+
+# What failed and is still wanted stays on the list
+keep_failed() {
+	local p left=""
+	for p in $(cat "$FAILED"); do
+		still_wanted "$p" && left="$left $p"
+	done
+	if [ -n "$left" ]; then
+		printf '%s\n' $left | put_list "$PENDING"
+	else
+		rm -f "$PENDING" "$SERVICES_OFF"
+	fi
+}
+
+# Said in the app, once a week at most: it is tried again at every start
+no_room_alert() {
+	[ -s "$NO_ROOM" ] || return 0
+	NAMES=$(tr '\n' ' ' < "$NO_ROOM") ucode -e "import * as hub from 'miwrt.hub';
+		hub.locked(() => hub.add_alert('router', 'No room for a package',
+			'After the update there was not enough free storage to install this again: ' + trim(getenv('NAMES')) + '. Remove something under System, Software, then restart the router.',
+			'warning', 'packages-room', 604800));" >/dev/null 2>&1
+	return 0
 }
 
 install_one() {
 	local free
+	still_wanted "$1" || return 0
 	free=$(free_kb)
 	if [ -n "$free" ] && [ "$free" -lt "$(room_for "$1")" ]; then
 		logger -t "$TAG" "no room for $1: $free KB free"
 		echo "$1" >> "$FAILED"
+		echo "$1" >> "$NO_ROOM"
 		return 0
 	fi
 	apk --wait 120 add "$1" >>/tmp/be7000-reinstall.log 2>&1 || echo "$1" >> "$FAILED"

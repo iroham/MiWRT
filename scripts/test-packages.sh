@@ -31,6 +31,7 @@ apk() {
 	add)
 		shift
 		echo "add $*" >> "$TMP/apk"
+		eval "$MEANWHILE"
 		case " $* " in *" bad "*) return 1 ;; esac
 		for a in "$@"; do
 			echo "P:$a" >> "$DB/installed"
@@ -68,6 +69,8 @@ TAG=test
 ROM="$R/rom" DB="$R/lib/apk/db" DB_ROM="$R/rom/lib/apk/db"
 WORLD="$R/etc/apk/world" WORLD_ROM="$R/rom/etc/apk/world" PENDING="$R/etc/miwrt/packages.pending"
 
+MEANWHILE=:
+ucode() { echo $NAMES > "$TMP/said"; }
 ENGINE='return 1'
 engine_wanted() { eval "$ENGINE"; }
 
@@ -159,9 +162,19 @@ eq "$(line "$PENDING")" miwrt-xray "what did not fit waits"
 # AdGuard Home needs more than the usual reserve
 image; printf '%s\n' tcpdump adguardhome >> "$WORLD"; update; take_wanted
 FREE=20000
-install_pending
+rm -f "$TMP/said"; install_pending
 eq "$(line "$TMP/apk")" "add tcpdump" "with 20 MB free"
 eq "$(line "$PENDING")" adguardhome "what did not fit waits"
+eq "$(cat "$TMP/said" 2>/dev/null)" adguardhome "nobody is told that there is no room"
+FREE=27000
+rm -f "$TMP/said"; install_pending
+[ ! -e "$PENDING" ] && [ ! -e "$TMP/said" ] || fail "AdGuard Home does not come back with 27 MB free"
+
+# the user removes a package in the app while the router is at it
+image; printf '%s\n' miwrt-xray adguardhome tcpdump bad > "$PENDING"
+MEANWHILE='sed -i "/^adguardhome\$/d" "$PENDING"'; install_pending; MEANWHILE=:
+eq "$(grep -c adguardhome "$TMP/apk")" 0 "a package that was removed meanwhile is installed"
+eq "$(line "$PENDING")" bad "what failed and is still wanted"
 
 # do the feeds answer? apk at work elsewhere, killed, one of ours dead, a foreign one dead
 image

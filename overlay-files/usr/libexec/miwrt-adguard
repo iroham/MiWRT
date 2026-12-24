@@ -145,12 +145,19 @@ function stop_adguard() {
 	sh('/etc/init.d/adguardhome disable >/dev/null 2>&1');
 }
 
+/* Nor may the router install it again: it may still wait for that after an update. */
+function not_again() {
+	unlink(BACK);
+	for (let f in PENDING)
+		if (access(f)) sh(`flock /tmp/miwrt-packages.lock sed -i '/^adguardhome$/d' ${f}`);
+}
+
 function uninstall() {
+	not_again();
 	stop_adguard();
-	sh(`apk del adguardhome >>${LOG} 2>&1`);
+	sh(`apk --wait 120 del adguardhome >>${LOG} 2>&1`);
 	sh('rm -rf /etc/adguardhome /var/lib/adguardhome');
 	unlink(OURS);
-	unlink(BACK);
 }
 
 /* Every way out of a failed install: AdGuard Home stopped first (it may hold port 53), DNS back with
@@ -299,13 +306,11 @@ function install(passfile) {
 function remove() {
 	mkdir(RUN);
 	if (!take_lock()) return;
+	not_again();
 	stop_adguard();
 	dns_back_to_dnsmasq();
 	sh('/etc/init.d/dnsmasq restart >/dev/null 2>&1');
-	sh(`apk del adguardhome >>${LOG} 2>&1`);
-	sh('rm -rf /etc/adguardhome /var/lib/adguardhome');
-	unlink(OURS);
-	unlink(BACK);
+	uninstall();
 	if (linked()) unlink(ADBLOCK);
 	unlink(RUN + '/protection.json');
 	unlink(RUN + '/adguard-down');
