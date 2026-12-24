@@ -3,14 +3,16 @@ name: Build
 # Everything the project ships comes out of this one workflow, so nothing has
 # to be built on a laptop any more:
 #
-#   - on a manual run it builds every package in config.buildinfo and pushes
-#     the signed feed straight to the gh-pages branch;
+#   - on a manual run on main it builds every package in config.buildinfo and
+#     pushes the signed feed straight to the gh-pages branch;
+#   - on a manual run on another branch it builds the same, as a test, and
+#     publishes nothing; the image stays with the run for two weeks;
 #   - on a v* tag it does the same and also builds the firmware, packs the
 #     archive with the installer and the instruction, and publishes a GitHub
 #     Release with all of it attached. The Redmi AC2100 image of the same tag
 #     is built by build-ac2100.yml and lands in the same release.
 #
-# Nothing goes through Actions artifacts: the feed lands in git, the images
+# Nothing that is published goes through Actions artifacts: the feed lands in git, the images
 # land in the release, and that is all the storage this uses.
 #
 # Kernel modules are published under a directory named after the kernel's
@@ -297,7 +299,7 @@ jobs:
             owrt/build_dir/toolchain*
             owrt/staging_dir/host*
             owrt/staging_dir/toolchain*
-          key: owrt-${{ env.OWRT_COMMIT }}-${{ hashFiles('repo/feeds-pins.txt') }}
+          key: owrt-${{ env.OWRT_COMMIT }}-${{ hashFiles('repo/feeds-pins.txt', 'repo/patches/tree/*.patch') }}
           restore-keys: |
             owrt-${{ env.OWRT_COMMIT }}-
 
@@ -403,7 +405,10 @@ jobs:
           if-no-files-found: error
 
       - name: Publish the feed
-        if: "!startsWith(env.REL_TAG, 'debug-') && !inputs.warm"
+        # Routers in use read this feed. Only a release or a run on main may
+        # change it: a run on any other branch builds all of it, as a test,
+        # and publishes nothing (see the next two steps).
+        if: "!startsWith(env.REL_TAG, 'debug-') && !inputs.warm && (github.ref_type == 'tag' || inputs.release_tag != '' || github.ref == 'refs/heads/main')"
         run: |
           git clone --branch gh-pages --single-branch \
             "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" pages
@@ -442,6 +447,21 @@ jobs:
 
       # A release comes from a tag or from the release_tag input, never from a
       # branch that happens to be named like one.
+      - name: Keep the image of a test build
+        if: "github.ref_type != 'tag' && inputs.release_tag == '' && github.ref != 'refs/heads/main' && !inputs.warm"
+        run: |
+          mkdir -p test-image
+          cp "owrt/bin/targets/$TARGET/$DEVICE-squashfs-sysupgrade.bin" "owrt/bin/targets/$TARGET/$DEVICE.manifest" test-image/
+          (cd test-image && sha256sum ./*)
+
+      - uses: actions/upload-artifact@v4
+        if: "github.ref_type != 'tag' && inputs.release_tag == '' && github.ref != 'refs/heads/main' && !inputs.warm"
+        with:
+          name: be7000-test-image-${{ github.run_id }}
+          path: test-image/
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Package the release
         if: (github.ref_type == 'tag' || inputs.release_tag != '') && (startsWith(env.REL_TAG, 'v') || startsWith(env.REL_TAG, 'debug-'))
         run: |
