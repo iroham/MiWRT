@@ -415,10 +415,21 @@ mlo_up() {
 	[ "$n" -ge 2 ]
 }
 
-# wait up to $1 s for both links
+# is a network of the MLO mode switched on? By hand or by the app's schedule
+# it can also go off while mlo_watch waits
+mlo_on() {
+	local n
+	for n in $(mlo_ifaces); do
+		[ "$(uci -q get wireless.$n.disabled)" = 1 ] || return 0
+	done
+	return 1
+}
+
+# wait up to $1 s for both links; done as well when there is none to wait for
 mlo_wait() {
 	local i=0
 	while [ $i -lt $1 ]; do
+		mlo_on || return 0
 		mlo_up && return 0
 		sleep 3; i=$((i + 3))
 	done
@@ -429,12 +440,8 @@ mlo_wait() {
 # check; if it still is not up, try 80 MHz once, then fall back to two
 # plain radios
 mlo_watch() {
-	local low n on=""
-	# switched off, by hand or by the app's schedule: there is no link to wait for
-	for n in $(mlo_ifaces); do
-		[ "$(uci -q get wireless.$n.disabled)" = 1 ] || on=1
-	done
-	[ -n "$on" ] || return 0
+	local low
+	mlo_on || return 0
 	mlo_wait 150 && return 0
 	low="$(low_radio "$(main_radio)")"
 	case "$(uci -q get wireless.$low.htmode)" in
@@ -452,6 +459,7 @@ mlo_watch() {
 	logger -t be7000-5g-split "MLO did not come up on both radios, retrying once"
 	wifi up
 	mlo_wait 90 && return 0
+	mlo_on || return 0
 	logger -t be7000-5g-split "MLO did not come up on both radios, back to two separate radios"
 	echo "MLO did not come up on both radios, back to two separate radios" >&2
 	config_mlo_off

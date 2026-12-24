@@ -425,6 +425,8 @@ apply)
 		case "$ans" in y|Y|д|Д) ;; *) t "отменено" "cancelled"; exit 1 ;; esac
 	fi
 	t "запускаю sysupgrade, связь пропадёт на пару минут" "starting sysupgrade, the connection drops for a couple of minutes" | tee -a "$LOG"
+	# an update ends without a shutdown; the same version once more is not a crash either
+	rm -f /etc/.miwrt_running
 	exec sysupgrade -v "$IMG" ;;
 *)
 	echo "usage: miwrt-update status|check|download|download-start|download-status|apply|autocheck [on|off]|watch [--json] [--yes] [--force]" >&2; exit 2 ;;

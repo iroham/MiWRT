@@ -25,6 +25,23 @@ WANTED_HERE=/overlay/.miwrt_packages_here
 SERVICES_OFF=/etc/miwrt/packages.off
 INITD=/etc/init.d
 RCD=/etc/rc.d
+FILES_LOCK=/tmp/miwrt-packages.lock
+FAILED=/tmp/miwrt-packages.failed
+
+# Change files in /etc/miwrt only while no backup is being packed: tar gives
+# up when a file on its list is gone, and the update with it. The hook in
+# /lib/upgrade holds this lock until sysupgrade is done.
+files_locked() {
+	(
+		flock 9
+		"$@"
+	) 9>"$FILES_LOCK"
+}
+
+# $1 file, from stdin: as a whole or not at all
+put_list() {
+	cat > "$1.new" && mv "$1.new" "$1" || { rm -f "$1.new"; return 1; }
+}
 
 # package names only: world pins base-files and kernel to the image's own
 # versions, and those pins must follow the image, not the user
@@ -78,7 +95,7 @@ reset_db() {
 	{ cat "$WORLD_ROM"; echo "$extras"; } | grep -v '^$' > /tmp/miwrt-packages.world
 	cmp -s /tmp/miwrt-packages.world "$WORLD" || cat /tmp/miwrt-packages.world > "$WORLD"
 	rm -f /tmp/miwrt-packages.world
-	[ -n "$extras" ] && printf '%s\n' $extras > "$PENDING"
+	[ -n "$extras" ] && printf '%s\n' $extras | files_locked put_list "$PENDING"
 	return 0
 }
 
@@ -96,6 +113,10 @@ repair_db() {
 # the settings volume, which no backup carries and an update wipes with the
 # rest, tells the two apart.
 take_wanted() {
+	files_locked take_wanted_now
+}
+
+take_wanted_now() {
 	local extras
 	if [ ! -f "$WANTED" ]; then
 		rm -f "$WANTED_HERE"
@@ -105,6 +126,9 @@ take_wanted() {
 	if [ ! -e "$WANTED_HERE" ]; then
 		names_of "$WORLD_ROM" > /tmp/miwrt-packages.rom
 		names_of "$WORLD" > /tmp/miwrt-packages.have
+		# BusyBox's grep -v lets nothing through when the pattern file is empty
+		[ -s /tmp/miwrt-packages.rom ] || echo > /tmp/miwrt-packages.rom
+		[ -s /tmp/miwrt-packages.have ] || echo > /tmp/miwrt-packages.have
 		extras=$({ names_of "$WANTED"; names_of "$PENDING"; } | sort -u |
 			grep -E '^[A-Za-z0-9][A-Za-z0-9+._-]*$' |
 			grep -vxFf /tmp/miwrt-packages.rom | grep -vxFf /tmp/miwrt-packages.have |
@@ -112,11 +136,26 @@ take_wanted() {
 		rm -f /tmp/miwrt-packages.rom /tmp/miwrt-packages.have
 		if [ -n "$extras" ]; then
 			logger -t "$TAG" "packages to bring back after the update: $(echo $extras)"
-			printf '%s\n' $extras > "$PENDING.new" && mv "$PENDING.new" "$PENDING" || return 0
+			printf '%s\n' $extras | put_list "$PENDING" || return 0
 		fi
 	fi
 	rm -f "$WANTED" "$WANTED_HERE"
 	[ -s "$PENDING" ] || rm -f "$SERVICES_OFF"
+}
+
+# The devices on the VPN have no internet while Xray is missing (miwrt-tunnel),
+# so it comes back also when nobody noted it: after an update from a version
+# that did not write a list yet, or when it was lost in some other way. Not
+# after its removal in the app, which switches the VPN off.
+want_engine() {
+	local p
+	p=$(/usr/sbin/miwrt-tunnel engine-wanted 2>/dev/null) || return 0
+	case "$p" in miwrt-xray|miwrt-xray-xz) ;; *) return 0 ;; esac
+	grep -q xray "$PENDING" 2>/dev/null && return 0
+	logger -t "$TAG" "the VPN is switched on and Xray is missing, $p will be installed"
+	mkdir -p "${PENDING%/*}"
+	{ cat "$PENDING" 2>/dev/null || :; echo "$p"; } | files_locked put_list "$PENDING"
+	return 0
 }
 
 # The services that were off before the update, one name in a line, without
@@ -134,6 +173,7 @@ room_for() {
 	case "$1" in
 	miwrt-xray|miwrt-tailscale|tailscale) echo 16384 ;;
 	miwrt-xray-xz) echo 9216 ;;
+	adguardhome) echo 32768 ;;
 	*) echo 3072 ;;
 	esac
 }
@@ -144,17 +184,19 @@ free_kb() {
 
 # Do the feeds answer? When one of ours is missing nothing may be dropped as
 # "not in the feed". Another repository that is down must not hold the
-# reinstall back forever.
+# reinstall back forever, so apk's exit code does not count. Its last line
+# does: without it apk did not get as far as the feeds (another apk at work).
 feeds_answer() {
-	apk update >/tmp/be7000-apk-update.log 2>&1
-	grep -q "$FEED_HOST" /etc/apk/repositories.d/*.list 2>/dev/null &&
+	apk --wait 120 update >/tmp/be7000-apk-update.log 2>&1
+	grep -q 'distinct packages available' /tmp/be7000-apk-update.log &&
+		grep -q "$FEED_HOST" /etc/apk/repositories.d/*.list 2>/dev/null &&
 		! grep "$FEED_HOST" /tmp/be7000-apk-update.log | grep -q -i -E "unavailable|no such file|error|warning"
 }
 
 # Install what is noted in $PENDING; the feeds have answered. What fails stays
 # noted for the next start.
 install_pending() {
-	local p left="" first="" gone="" stale="" free off log=/tmp/be7000-reinstall.log
+	local p left="" first="" gone="" stale="" free need=16384 off log=/tmp/be7000-reinstall.log
 	off=$(services_to_keep_off "$SERVICES_OFF")
 	# A new OpenWrt base renames libraries (libubox20260523 and the like
 	# carry their ABI date), so the old names are not in the new feed and
@@ -165,7 +207,9 @@ install_pending() {
 			# the devices on the VPN have no internet until Xray is back
 			case "$p" in
 			*xray*|*tailscale*) first="$first $p" ;;
-			*) left="$left $p" ;;
+			*)
+				left="$left $p"
+				[ "$(room_for "$p")" -le "$need" ] || need=$(room_for "$p") ;;
 			esac
 		else
 			gone="$gone $p"
@@ -188,13 +232,13 @@ install_pending() {
 		done
 		logger -t "$TAG" "removed from the world file, not in any feed:$stale"
 	fi
-	: > "$PENDING.new"
+	: > "$FAILED"
 	: > "$log"
 	for p in $first; do
 		install_one "$p"
 	done
 	free=$(free_kb)
-	if [ -n "$left" ] && { [ "${free:-0}" -lt 16384 ] || ! apk --wait 120 add $left >>"$log" 2>&1; }; then
+	if [ -n "$left" ] && { [ "${free:-0}" -lt "$need" ] || ! apk --wait 120 add $left >>"$log" 2>&1; }; then
 		# one bad package should not keep the others out, and with little
 		# room each one is weighed on its own
 		for p in $left; do
@@ -207,13 +251,14 @@ install_pending() {
 		"$INITD/$p" stop
 		logger -t "$TAG" "$p stays switched off, as before the update"
 	done >/dev/null 2>&1
-	if [ -s "$PENDING.new" ]; then
-		mv "$PENDING.new" "$PENDING"
+	if [ -s "$FAILED" ]; then
+		files_locked put_list "$PENDING" < "$FAILED"
 		logger -t "$TAG" "reinstalled after image change, except (retry next boot): $(tr '\n' ' ' < "$PENDING")"
 	else
-		rm -f "$PENDING" "$PENDING.new" "$SERVICES_OFF"
+		files_locked rm -f "$PENDING" "$SERVICES_OFF"
 		logger -t "$TAG" "reinstalled after image change:$first$left"
 	fi
+	rm -f "$FAILED"
 }
 
 install_one() {
@@ -221,10 +266,10 @@ install_one() {
 	free=$(free_kb)
 	if [ -n "$free" ] && [ "$free" -lt "$(room_for "$1")" ]; then
 		logger -t "$TAG" "no room for $1: $free KB free"
-		echo "$1" >> "$PENDING.new"
+		echo "$1" >> "$FAILED"
 		return 0
 	fi
-	apk --wait 120 add "$1" >>/tmp/be7000-reinstall.log 2>&1 || echo "$1" >> "$PENDING.new"
+	apk --wait 120 add "$1" >>/tmp/be7000-reinstall.log 2>&1 || echo "$1" >> "$FAILED"
 }
 
 # In the background: wait for the internet and the feeds, then install.

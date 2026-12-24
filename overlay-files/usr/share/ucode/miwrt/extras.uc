@@ -760,22 +760,28 @@ function trimmed(path) {
 	return trim(readfile(path) ?? '');
 }
 
-function note(title, body, severity, key, quiet) {
+function note(h, title, body, severity, key, quiet) {
+	// kept here as well: the list of alerts may not have been saved, and that is when these come
+	h.sent ??= {};
+	if (key && h.sent[key] != null && h.at - h.sent[key] < quiet) return;
+	if (key) h.sent[key] = h.at;
 	system([ 'logger', '-t', 'miwrt-health', `${title}. ${body}` ]);
 	hub.locked(() => hub.add_alert('router', title, body, severity, key, quiet));
 }
 
 /* Did the last run end without a shutdown? Asked once per start. The note carries the build, so that
-   an update, which ends without a shutdown as well, is not taken for a crash. */
+   an update, which ends without a shutdown as well, is not taken for a crash, and the start it was
+   written in, for a pass that was cut short after writing it. */
 function health_last_run(h) {
 	if (h.run_checked) return;
 	h.run_checked = true;
-	let id = trimmed('/etc/miwrt-release'), was = readfile(RUNNING);
-	if (was != null && trim(was) == id)
-		note('The router restarted unexpectedly', 'It was not asked to restart or switched off in the app or on its web page. Most often this is a power cut or a loose plug. If it happens again and the power is fine, save the system log and report it.', 'warning');
+	let id = trimmed('/etc/miwrt-release'), boot = 'BOOT=' + trimmed('/proc/sys/kernel/random/boot_id');
+	let was = split(trimmed(RUNNING), '\n'), was_boot = pop(was);
+	if (length(was) && join('\n', was) == id && was_boot != boot)
+		note(h, 'The router restarted unexpectedly', 'It was not asked to restart or switched off in the app or on its web page. Most often this is a power cut or a loose plug. If it happens again and the power is fine, save the system log and report it.', 'warning');
 	// without its link in rc.d the note would never be taken away and every restart look like a crash
 	if (length(filter(lsdir('/etc/rc.d') ?? [], f => match(f, /^K[0-9]+miwrt$/s) != null))) {
-		if (was == null || trim(was) != id) writefile(RUNNING, id + '\n');
+		if (was_boot != boot || join('\n', was) != id) writefile(RUNNING, `${id}\n${boot}\n`);
 	}
 	else unlink(RUNNING);
 }
@@ -787,18 +793,18 @@ function health_storage(h) {
 		// blocks UBI keeps to replace worn ones; the count of those already bad says that it uses them
 		let dir = '/sys/class/ubi/' + u;
 		if (+trimmed(dir + '/bad_peb_count') > 0 && trimmed(dir + '/reserved_for_bad') == '0')
-			note('The flash memory is wearing out', 'No spare blocks are left to replace the ones that failed. Save a backup of the settings; the router may stop being able to store them.', 'critical', 'flash-worn', 604800);
+			note(h, 'The flash memory is wearing out', 'No spare blocks are left to replace the ones that failed. Save a backup of the settings; the router may stop being able to store them.', 'critical', 'flash-worn', 604800);
 		// only the parts of the flash in use here: the factory's own ones are written in another way and always look damaged
 		fails += +trimmed(`/sys/class/mtd/mtd${trimmed(dir + '/mtd_num')}/ecc_failures`) || 0;
 	}
 	if (fails > (h.ecc ?? 0))
-		note('The flash memory returned damaged data', 'A part of it could not be read correctly. Save a backup of the settings now. If this comes again, the flash memory is failing.', 'critical', 'flash-ecc', 86400);
+		note(h, 'The flash memory returned damaged data', 'A part of it could not be read correctly. Save a backup of the settings now. If this comes again, the flash memory is failing.', 'critical', 'flash-ecc', 86400);
 	h.ecc = fails;
 	if (match(readfile('/proc/mounts') ?? '', /(^|\n)[^ ]+ \/overlay [^ ]+ ro[, ]/))
-		note('Settings can no longer be saved', 'The storage for the settings has become read-only, which happens after a flash error. Changes are lost at the next restart. Save a backup, then restart the router.', 'critical', 'overlay-ro', 86400);
+		note(h, 'Settings can no longer be saved', 'The storage for the settings has become read-only, which happens after a flash error. Changes are lost at the next restart. Save a backup, then restart the router.', 'critical', 'overlay-ro', 86400);
 	let m = match(hub.run('df -k /overlay 2>/dev/null'), /\n\S+\s+([0-9]+)\s+[0-9]+\s+([0-9]+)\s/);
 	if (m && +m[1] > 0 && +m[2] < 512)
-		note('The storage for the settings is full', `${m[2]} KB are left. New settings may not be saved. Remove packages or files you do not need.`, 'warning', 'overlay-full', 86400);
+		note(h, 'The storage for the settings is full', `${m[2]} KB are left. New settings may not be saved. Remove packages or files you do not need.`, 'warning', 'overlay-full', 86400);
 }
 
 /* Hot for two checks in a row, five minutes apart: 15 degrees below the point where the chip switches
@@ -819,7 +825,7 @@ function health_heat(h) {
 		if (t >= limit && t < 200 && (hot == null || t > hot)) hot = t;
 	}
 	if (hot != null && h.hot)
-		note('The router is too hot', `${int(hot)} °C inside. Give it more air: not in a closed cabinet, nothing on top of it, away from heaters and the sun.`, 'critical', 'heat', 21600);
+		note(h, 'The router is too hot', `${int(hot)} °C inside. Give it more air: not in a closed cabinet, nothing on top of it, away from heaters and the sun.`, 'critical', 'heat', 21600);
 	h.hot = hot != null;
 }
 

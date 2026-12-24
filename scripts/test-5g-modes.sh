@@ -112,10 +112,19 @@ pass "a network switched off in MLO stays off"
 
 # the router starts while the MLO network is off, by hand or by the app's schedule
 fresh; config_on; config_mlo_on; uci set wireless.${O}_mlo.disabled=1; uci commit wireless
+real_wait=$(sed -n '/^mlo_wait()/,/^}/p' "$ROOT/overlay-files/usr/sbin/be7000-5g-split")
 mlo_wait() { echo wait >> "$T/waits"; return 1; }; wifi() { echo wifi >> "$T/waits"; }; logger() { :; }
 mlo_watch || fail "an MLO network that is off counts as one that failed"
 [ ! -e "$T/waits" ] || fail "waited for, or restarted, an MLO network that is off"
 is ${O}_mlo.mlo 1 "the MLO network"; is $O.be7000_mlo_off 1 "marker"
+# and it is switched off while the wait is on
+uci -q delete wireless.${O}_mlo.disabled; uci commit wireless
+eval "$real_wait"; mlo_up() { return 1; }; naps=0
+sleep() { naps=$((naps + 1)); [ $naps != 3 ] || { uci set wireless.${O}_mlo.disabled=1; uci commit wireless; }; }
+mlo_watch || fail "switched off during the wait counts as failed"
+[ $naps = 3 ] && [ ! -e "$T/waits" ] || fail "goes on waiting for a network that was switched off"
+is ${O}_mlo.mlo 1 "the MLO network, switched off during the wait"
+unset -f sleep; mlo_wait() { echo wait >> "$T/waits"; return 1; }
 uci -q delete wireless.${O}_mlo.disabled; uci commit wireless
 mlo_watch 2>/dev/null && fail "a failed MLO counts as working"
 gone ${O}_mlo "failed MLO"; is $O.disabled "" "failed MLO: the plain networks are on again"

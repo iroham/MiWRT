@@ -398,11 +398,15 @@ use_run
 [ "$(be7000_fstab_get "$LIVE" '@global[0].delay_root')" = 30 ] || fail "use shortened a longer delay_root"
 [ "$(be7000_fstab_get "$TMP/raw/upper/etc/config" '@global[0].delay_root')" = 30 ] || fail "use did not carry the longer delay_root into rootfs_data"
 
-# --reboot reboots, and only after everything is written
+# --reboot reboots, and only after everything is written; the note that the
+# router is running does not go to the disk, where it would look like a crash
 world plain plain
+mkdir -p "$TMP/overlay/upper/etc"; echo x > "$TMP/overlay/upper/etc/.miwrt_running"; echo x > "$TMP/overlay/upper/etc/other"
 run cmd_use "$DISK" 1 1
 [ "$rc" = 0 ] || fail "use --reboot failed: $(cat "$TMP/out")"
 grep -q '^reboot' "$TMP/calls" || fail "use --reboot did not reboot"
+[ -n "$(find "$TMP/disk" -path '*/upper/etc/other')" ] || fail "test setup: the overlay was not copied"
+[ -z "$(find "$TMP/disk" -name .miwrt_running)" ] || fail "the note of the running router was copied to the disk"
 
 # without --yes nothing happens
 world plain plain

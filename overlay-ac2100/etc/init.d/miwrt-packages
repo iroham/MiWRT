@@ -22,5 +22,6 @@ start() {
 	[ -s "$WORLD_ROM" ] || return 0
 	repair_db
 	take_wanted
+	want_engine
 	reinstall_pending
 }

@@ -161,8 +161,8 @@ parent_busy() {
 
 # What this disk or partition is, in 16 digits: its size, place on the disk,
 # maker, model, serial number, the USB port it is in and the filesystem on it.
-# Another disk that took over the name has another id, and so has the same disk
-# after it was partitioned or formatted. Empty when the node is gone.
+# Another disk that took over the name has another id, and so has the same one
+# after it was formatted. Empty when the node is gone.
 # $1 device
 disk_id() {
 	local name sys disk up serial=""
@@ -335,6 +335,9 @@ cmd_use() {
 	echo "Copying the current overlay across"
 	# /overlay holds upper/ and work/; copy the contents, not the mount point.
 	cp -a /overlay/. "$MNT"/ 2>/dev/null || true
+	# "the router is running": the restart that follows removes it only here,
+	# and the copy would make the next start look like one after a crash
+	rm -f "$MNT/upper/etc/.miwrt_running"
 	mkdir -p "$MNT/upper" "$MNT/work"
 	# On the disk bigoverlay must be off, otherwise its boot script reboots to
 	# "switch /overlay back" to mtd28. Only there: the internal settings keep

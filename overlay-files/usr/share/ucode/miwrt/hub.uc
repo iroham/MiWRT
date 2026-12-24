@@ -14,6 +14,7 @@ const RUN = '/tmp/miwrt';
 const DEVICES = ETC + '/devices.json';
 const TOKENS = ETC + '/tokens.json';
 const ALERTS = ETC + '/alerts.jsonl';
+const ALERTS_RAM = RUN + '/alerts.jsonl';   // the whole list, while the flash takes no writes
 const SETTINGS = ETC + '/settings.json';
 const BLOCKED_NFT = ETC + '/blocked.nft';
 const WATCHDOG = ETC + '/watchdog.json';
@@ -66,18 +67,26 @@ function tmpname(path) {
 	return `${path}.${hexenc(open('/dev/urandom', 'r').read(4))}.tmp`;
 }
 
-export function save(path, obj) {
+/* Puts a file in place as a whole. On a full or damaged flash the old one stays as it is: what counts
+   is the size on the disk, a short write is not always reported. */
+function replace_file(path, data, secret) {
 	let t = tmpname(path);
-	writefile(t, sprintf('%J', obj));
-	rename(t, path);
+	if (secret) {
+		writefile(t, '');
+		system([ 'chmod', '600', t ]);
+	}
+	writefile(t, data);
+	if (stat(t)?.size == length(data) && rename(t, path)) return true;
+	unlink(t);
+	return false;
+}
+
+export function save(path, obj) {
+	replace_file(path, sprintf('%J', obj));
 };
 
 export function save_private(path, obj) {
-	let t = tmpname(path);
-	writefile(t, '');
-	system([ 'chmod', '600', t ]);
-	writefile(t, sprintf('%J', obj));
-	rename(t, path);
+	replace_file(path, sprintf('%J', obj), true);
 };
 
 const MAX_DEVICES = 600;
@@ -187,7 +196,7 @@ function guess_category(d) {
 
 export function alerts(limit) {
 	let out = [];
-	for (let line in split(readfile(ALERTS) ?? '', '\n')) {
+	for (let line in split(readfile(ALERTS_RAM) ?? readfile(ALERTS) ?? '', '\n')) {
 		if (!length(line)) continue;
 		try { push(out, json(line)); } catch (e) {}
 	}
@@ -203,9 +212,9 @@ export function add_alert(kind, title, body, severity, key, quiet) {
 	let a = { id: hexenc(open('/dev/urandom', 'r').read(6)), ts: now, kind, severity: severity ?? 'warning', title, body: body ?? '', key };
 	let keep = reverse(slice(all, 0, 299));
 	push(keep, a);
-	let t = tmpname(ALERTS);
-	writefile(t, join('\n', map(keep, x => sprintf('%J', x))) + '\n');
-	rename(t, ALERTS);
+	let text = join('\n', map(keep, x => sprintf('%J', x))) + '\n';
+	if (replace_file(ALERTS, text)) unlink(ALERTS_RAM);
+	else replace_file(ALERTS_RAM, text);
 	// notifications: queue it and let the sender run in the background
 	let p = load(SETTINGS, {}).push;
 	if (p?.enabled && push_mode(p)) {

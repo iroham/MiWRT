@@ -81,5 +81,6 @@ start() {
 	repair_db
 	# settings inside the firmware slot: sysupgrade kept nothing but them
 	take_wanted
+	want_engine
 	reinstall_pending feeds_of_this_image
 }

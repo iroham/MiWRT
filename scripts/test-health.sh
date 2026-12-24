@@ -22,7 +22,9 @@ chmod +x "$T/bin/logger" "$T/bin/df"; PATH="$T/bin:$PATH"; export PATH
 tick() { echo "$1 0" > "$T/proc/uptime"; "$UCODE" -L "$T/lib/*.uc" -L "$UCODE_LIB/*.so" -e "import { health_tick } from 'miwrt.extras'; health_tick();"; }
 said() { [ -e "$A" ] || { echo 0; return; }; grep -c "$1" "$A" || true; }
 want() { [ "$(said "$1")" = "$2" ] || fail "$3 ('$1' $(said "$1") times instead of $2)"; }
-boot() { rm -rf "$T/tmp/miwrt"/*; rm -f "$A"; }
+N=0; mkdir -p "$T/proc/sys/kernel/random"
+boot() { rm -rf "$T/tmp/miwrt"/*; rm -f "$A"; N=$((N + 1)); echo "boot-$N" > "$T/proc/sys/kernel/random/boot_id"; }
+boot
 Z="$T/sys/class/thermal/thermal_zone0" U="$T/sys/class/ubi/ubi0"
 
 echo "BUILD=1" > "$T/etc/miwrt-release"; : > "$T/etc/rc.d/K05miwrt"; echo 9000 > "$T/free"
@@ -35,6 +37,7 @@ tick 60; [ ! -e "$T/etc/.miwrt_running" ] || fail "works before the start is ove
 tick 200; [ ! -e "$A" ] || fail "a healthy router reports something"
 [ -e "$T/etc/.miwrt_running" ] || fail "no note that the router runs"
 tick 520; want unexpectedly 0 "the same run counts as a restart"
+rm -f "$T/tmp/miwrt/health.json"; tick 530; want unexpectedly 0 "a pass that was cut short counts as a restart"
 boot; tick 200; want unexpectedly 1 "a power cut is not reported"
 tick 520; want unexpectedly 1 "a power cut is reported twice"
 boot; rm "$T/etc/.miwrt_running"; tick 200; want unexpectedly 0 "an ordered restart is reported"
@@ -57,9 +60,26 @@ echo 0 > "$U/bad_peb_count"
 boot; echo "/dev/ubi0_2 /overlay ubifs ro,noatime 0 0" > "$T/proc/mounts"; tick 200; want 'no longer be saved' 1 "read-only settings"
 echo "/dev/ubi0_2 /overlay ubifs rw,noatime 0 0" > "$T/proc/mounts"
 boot; echo 300 > "$T/free"; tick 200; want 'is full' 1 "full storage"
+
+# the storage takes no writes: the alert is seen all the same, once, and nothing that was there is lost
+boot; echo 9000 > "$T/free"; "$UCODE" -L "$T/lib/*.uc" -L "$UCODE_LIB/*.so" -e "import * as hub from 'miwrt.hub'; hub.add_alert('router', 'An older one', 'x');"
+echo '{"name":"kept"}' > "$T/etc/miwrt/settings.json"
+rm -f "$T/log"; echo 300 > "$T/free"
+( ulimit -f 0; trap '' XFSZ; "$UCODE" -L "$T/lib/*.uc" -L "$UCODE_LIB/*.so" -e "import * as hub from 'miwrt.hub'; hub.add_alert('router', 'Lost', 'x'); hub.save('$T/etc/miwrt/settings.json', { name: 'new' }); hub.save_private('$T/etc/miwrt/settings.json', { name: 'new' });" ) || true
+want 'An older one' 1 "a failed write emptied the alerts"
+grep -q kept "$T/etc/miwrt/settings.json" || fail "a failed write emptied the settings"
+[ -z "$(ls "$T/etc/miwrt" | grep tmp)" ] || fail "a failed write leaves files behind"
+listed() { "$UCODE" -L "$T/lib/*.uc" -L "$UCODE_LIB/*.so" -e "import * as hub from 'miwrt.hub'; for (let a in hub.alerts()) print(a.title, '\n');"; }
+mv "$T/etc/miwrt" "$T/etc/saved"; : > "$T/etc/miwrt"
+tick 200; tick 510; tick 820
+[ "$(grep -c 'is full' "$T/log")" = 1 ] || fail "without storage the alert comes at every check"
+listed | grep -q 'is full' || fail "without storage the app does not see the alert"
+rm "$T/etc/miwrt"; mv "$T/etc/saved" "$T/etc/miwrt"
+"$UCODE" -L "$T/lib/*.uc" -L "$UCODE_LIB/*.so" -e "import * as hub from 'miwrt.hub'; hub.add_alert('router', 'Writes again', 'x');"
+want 'is full' 1 "the alert is not saved once the storage works again"; [ ! -e "$T/tmp/miwrt/alerts.jsonl" ] || fail "the list in memory stays"
 grep -q "miwrt-health" "$T/log" || fail "nothing in the system log"
 
 # the service takes the note away when the router is switched off on purpose
-grep -q '^STOP=' "$ROOT/overlay-files/etc/init.d/miwrt" && sed -n '/^shutdown()/,/^}/p' "$ROOT/overlay-files/etc/init.d/miwrt" | grep -q 'rm -f /etc/.miwrt_running' ||
+grep -q '^STOP=[0-9][0-9]$' "$ROOT/overlay-files/etc/init.d/miwrt" && sed -n '/^shutdown()/,/^}/p' "$ROOT/overlay-files/etc/init.d/miwrt" | grep -q 'rm -f /etc/.miwrt_running' ||
 	fail "an ordered restart leaves the note"
 echo "health: OK"

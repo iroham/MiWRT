@@ -59,11 +59,14 @@ sed -i -E '/^(# )?CONFIG_(ALL|ALL_NONSHARED|ALL_KMODS|SIGNED_PACKAGES)[= ]/d' .c
 	echo "# CONFIG_ALL_NONSHARED is not set"
 	echo "# CONFIG_ALL_KMODS is not set"
 	if [ -n "$KEY" ]; then echo "CONFIG_SIGNED_PACKAGES=y"; else echo "# CONFIG_SIGNED_PACKAGES is not set"; fi
-	for p in $PACKAGES $PPP; do echo "CONFIG_PACKAGE_$p=m"; done
+	for p in $PACKAGES; do echo "CONFIG_PACKAGE_$p=m"; done
+	# "y": what every image contains (ppp, ppp-mod-pppoe) can only be on or off
+	# in the SDK's configuration, not a module
+	for p in $PPP; do echo "CONFIG_PACKAGE_$p=y"; done
 } >> .config
 make defconfig > "$OUT/defconfig.log" 2>&1 || { tail -n 20 "$OUT/defconfig.log"; die "make defconfig failed"; }
 for p in $PACKAGES $PPP; do
-	grep -q "^CONFIG_PACKAGE_$p=m" .config || die "$p did not survive defconfig (a dependency missing?)"
+	grep -q "^CONFIG_PACKAGE_$p=[my]" .config || die "$p did not survive defconfig (a dependency missing?)"
 done
 
 # one source package makes both Xray packages; Tailscale is a source package of its own

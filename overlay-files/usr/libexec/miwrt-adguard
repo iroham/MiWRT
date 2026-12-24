@@ -8,6 +8,7 @@
 //                                           network keeps working
 //   miwrt-adguard check                     the same while running, after every apk transaction
 //                                           (etc/apk/commit_hooks.d/miwrt-adguard)
+//   miwrt-adguard back                      installed again after an update: DNS goes back to it
 //   miwrt-adguard fallback                  AdGuard Home has stopped answering (the 30 s pass in
 //                                           miwrt/extras.uc watches it): DNS goes back to dnsmasq
 //
@@ -30,6 +31,9 @@ const ADBLOCK = ETC + '/adblock.json';
 const STATE = hub.AG_DNS_STATE;
 // "this AdGuard Home was installed by MiWRT": one that somebody installed by hand is left alone
 const OURS = ETC + '/adguard-ours';
+// "an update removed it and the router is installing it again" (/lib/functions/miwrt-packages.sh)
+const BACK = ETC + '/adguard-back';
+const PENDING = [ '/etc/be7000-reinstall', '/etc/miwrt/packages.pending' ];
 const WEB = 'http://127.0.0.1:3000';
 const USER = 'admin';
 const BIN = '/usr/bin/AdGuardHome';
@@ -146,6 +150,7 @@ function uninstall() {
 	sh(`apk del adguardhome >>${LOG} 2>&1`);
 	sh('rm -rf /etc/adguardhome /var/lib/adguardhome');
 	unlink(OURS);
+	unlink(BACK);
 }
 
 /* Every way out of a failed install: AdGuard Home stopped first (it may hold port 53), DNS back with
@@ -285,6 +290,7 @@ function install(passfile) {
 	}
 	unlink(RUN + '/protection.json');
 	unlink(RUN + '/adguard-down');
+	unlink(BACK);
 	alert('AdGuard Home installed', 'It now answers DNS for the whole network. Sign in to its own page at port 3000 as admin.', 'info');
 	step('done', 'done');
 	unlink(LOCK);
@@ -299,6 +305,7 @@ function remove() {
 	sh(`apk del adguardhome >>${LOG} 2>&1`);
 	sh('rm -rf /etc/adguardhome /var/lib/adguardhome');
 	unlink(OURS);
+	unlink(BACK);
 	if (linked()) unlink(ADBLOCK);
 	unlink(RUN + '/protection.json');
 	unlink(RUN + '/adguard-down');
@@ -307,9 +314,44 @@ function remove() {
 	unlink(LOCK);
 }
 
+/* Is it on the list of packages the router installs again after an update? */
+function pending() {
+	return length(filter(PENDING, f => match('\n' + (readfile(f) ?? ''), /\nadguardhome\n/s))) > 0;
+}
+
+/* The package is here again, its settings came with the backup: DNS goes back to it, and stays with
+   dnsmasq when it does not answer. */
+function back() {
+	if (!access(BACK) || !access(BIN) || !take_lock()) return;
+	mkdir(RUN);
+	let cfg = hub.load(ADBLOCK, null), up = false;
+	// the package has started it, but dnsmasq still holds port 53
+	sh('/etc/init.d/adguardhome stop >/dev/null 2>&1');
+	if (cfg?.where == 'router' && access(YAML) && !dns_to_adguard()) {
+		sh('/etc/init.d/adguardhome enable >/dev/null 2>&1');
+		sh('/etc/init.d/adguardhome start >/dev/null 2>&1');
+		up = retry(() => hub.ag_status(cfg).version != null, 30, 2)
+			&& retry(() => sh('nslookup openwrt.org 127.0.0.1 >/dev/null 2>&1'), 10, 2);
+	}
+	if (!up) {
+		stop_adguard();
+		dns_back_to_dnsmasq();
+		sh('/etc/init.d/dnsmasq restart >/dev/null 2>&1');
+	}
+	unlink(BACK);
+	unlink(RUN + '/protection.json');
+	unlink(RUN + '/adguard-down');
+	alert(up ? 'AdGuard Home is back' : 'AdGuard Home is switched off',
+		up ? 'It was installed again after the update and answers DNS for the whole network.'
+			: 'It was installed again after the update but did not answer, so the router answers DNS itself and ads are not blocked. Remove it under Protection in the app, then install it again.', up ? 'info' : 'warning');
+	unlink(LOCK);
+}
+
 /* At boot, before dnsmasq starts: DNS must not point at an AdGuard Home that is no longer there, or
    that an install which was cut short (power lost half-way) never finished setting up. */
 function boot() {
+	// it was installed again, but the router went off before DNS was handed over
+	if (access(BACK) && access(BIN)) sh('(sleep 90; /usr/libexec/miwrt-adguard back) >/dev/null 2>&1 </dev/null &');
 	if (!access(STATE)) return;
 	if (access(BIN) && access(YAML) && linked() && enabled()) return;
 	mkdir(RUN);
@@ -322,6 +364,10 @@ function boot() {
 		alert('AdGuard Home is switched off', 'It could not start the way it was set up, so the router answers DNS itself and ads are not blocked. '
 			+ (was ? 'Remove it under Protection in the app, then install it again.' : 'Install it again under Protection in the app.'), 'warning');
 	}
+	else if (linked() && access(YAML) && pending()) {
+		writefile(BACK, '');
+		alert('AdGuard Home is being installed again', 'The update removed it. Until it is back the router answers DNS itself and ads are not blocked.', 'info');
+	}
 	else {
 		if (linked()) unlink(ADBLOCK);
 		unlink(OURS);
@@ -329,8 +375,10 @@ function boot() {
 	}
 }
 
-/* After an apk transaction: AdGuard Home removed by hand while it answered DNS. */
+/* After an apk transaction: AdGuard Home came back after an update, or was removed by hand while it
+   answered DNS. The first is done once apk has finished, whose lock is still held here. */
 function check() {
+	if (access(BACK) && access(BIN)) sh('(sleep 5; /usr/libexec/miwrt-adguard back) >/dev/null 2>&1 </dev/null &');
 	if (!access(STATE) || access(BIN)) return;
 	boot();
 	sh('/etc/init.d/dnsmasq restart >/dev/null 2>&1');
@@ -357,8 +405,9 @@ if (cmd == 'install') install(ARGV[1]);
 else if (cmd == 'remove') remove();
 else if (cmd == 'boot') boot();
 else if (cmd == 'check') check();
+else if (cmd == 'back') back();
 else if (cmd == 'fallback') fallback();
 else {
-	warn('usage: miwrt-adguard install <password-file> | remove | boot | check | fallback\n');
+	warn('usage: miwrt-adguard install <password-file> | remove | boot | check | back | fallback\n');
 	exit(1);
 }

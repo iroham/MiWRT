@@ -11,6 +11,7 @@
 //   miwrt-tunnel paused           after the app paused or allowed a device: the rules again
 //   miwrt-tunnel check            checks the tunnel now (the web page's "check now")
 //   miwrt-tunnel vpn-on           exits 0 when the VPN is installed and switched on (for Tailscale)
+//   miwrt-tunnel engine-wanted    prints the package to install when the VPN is switched on without Xray
 //   miwrt-tunnel engine-install   installs Xray from the MiWRT feed (progress in /tmp/miwrt/tunnel-job.json)
 //   miwrt-tunnel engine-remove    stops the VPN and the link and removes Xray
 //   miwrt-tunnel test [ids]       tests servers (all, or the comma-separated ids)
@@ -59,7 +60,7 @@ function prepare() {
 		warn('miwrt-tunnel: the VPN is switched on but Xray is not installed\n');
 		let held = hold();
 		hub.locked(() => hub.add_alert('internet', 'The VPN needs Xray', held
-			? 'The VPN is switched on, but Xray is not installed (an update can remove it). The devices that use the VPN have no internet until Xray is back or you switch the VPN off, both on the VPN page. After an update the router installs Xray again by itself.'
+			? 'The VPN is switched on, but Xray is not installed (an update can remove it). The devices that use the VPN have no internet until Xray is back or you switch the VPN off, both on the VPN page. The router installs it by itself after a start, once it is online.'
 			: NOT_HELD, 'critical', 'vpn-no-engine', 86400));
 		tunnel.held(true);
 		return 1;
@@ -179,6 +180,7 @@ else if (cmd == 'net') rc = net();
 else if (cmd == 'paused') tunnel.paused_changed();
 else if (cmd == 'check') tunnel.check_now();
 else if (cmd == 'vpn-on') rc = tunnel.vpn_on() ? 0 : 1;
+else if (cmd == 'engine-wanted') { if (tunnel.engine_missing(tunnel.conf())) print(tunnel.engine_package(), '\n'); else rc = 1; }
 else if (cmd == 'engine-install') rc = engine_install();
 else if (cmd == 'engine-remove') rc = engine_remove();
 else if (cmd == 'test') { tunnel.run_tests(length(ARGV[1] ?? '') ? split(ARGV[1], ',') : null); }
@@ -187,7 +189,7 @@ else if (cmd == 'watch') tunnel.watch();
 else if (cmd == 'relay-config') { let r = tunnel.relay_config(); if (r) print(sprintf('%.J', r), '\n'); else rc = 1; }
 else if (cmd == 'status') print(sprintf('%.J', tunnel.state(true)), '\n');
 else {
-	warn('usage: miwrt-tunnel prepare|cleanup|net|paused|check|vpn-on|engine-install|engine-remove|test [ids]|subs-update [id]|watch|relay-config|status\n');
+	warn('usage: miwrt-tunnel prepare|cleanup|net|paused|check|vpn-on|engine-wanted|engine-install|engine-remove|test [ids]|subs-update [id]|watch|relay-config|status\n');
 	rc = 2;
 }
 exit(rc);

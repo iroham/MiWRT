@@ -14,6 +14,7 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 eq() { [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"; }
 line() { tr '\n' ' ' < "$1" 2>/dev/null | sed 's/ $//'; }
 
+FINE='echo "OK: 9000 distinct packages available"' UPDATE=$FINE
 R="$TMP/r"
 LOG="$TMP/log"
 logger() { echo "$*" >> "$LOG"; }
@@ -24,7 +25,7 @@ df() { printf 'Filesystem 1K-blocks Used Available Use%% Mounted on\n/dev/ubi0_2
 apk() {
 	[ "$1" != --wait ] || shift 2
 	case "$1" in
-	update) return 0 ;;
+	update) eval "$UPDATE" ;;
 	search) case "$3" in gone*) : ;; *) echo "$3-1" ;; esac ;;
 	info) grep -qx "P:$3" "$DB/installed" ;;
 	add)
@@ -54,6 +55,7 @@ service() {
 
 # the library with its paths inside $R, and the hook the same way
 sed -e "s#/tmp/#$TMP/#g" -e "s#=/etc/#=$R/etc/#" -e "s#=/overlay/#=$R/overlay/#" \
+	-e "s#/etc/apk/repositories.d/#$R/etc/apk/repositories.d/#" -e "s#/usr/sbin/miwrt-tunnel engine-wanted#engine_wanted#" \
 	"$ROOT/overlay-files/lib/functions/miwrt-packages.sh" > "$TMP/lib.sh"
 sed -e "s#/tmp/#$TMP/#g" -e "s#/lib/functions/miwrt-packages.sh#$TMP/lib.sh#g" -e "s#/rom/etc#$R/rom/etc#g" -e "s#=/etc/#=$R/etc/#g" \
 	-e "s#-f /etc/#-f $R/etc/#" -e "s# /etc/init.d/# $R/etc/init.d/#" -e "s#\"/rom\$s\"#\"$R/rom/etc/init.d/\${s\#\#*/}\"#" \
@@ -66,6 +68,9 @@ TAG=test
 ROM="$R/rom" DB="$R/lib/apk/db" DB_ROM="$R/rom/lib/apk/db"
 WORLD="$R/etc/apk/world" WORLD_ROM="$R/rom/etc/apk/world" PENDING="$R/etc/miwrt/packages.pending"
 
+ENGINE='return 1'
+engine_wanted() { eval "$ENGINE"; }
+
 # a freshly installed router
 image() {
 	rm -rf "$R"
@@ -77,8 +82,12 @@ image() {
 	: > "$LOG"; : > "$TMP/apk"; : > "$TMP/stops"
 	FREE=90000
 }
+# sysupgrade runs its hooks without "set -e"
+hook() { set +e; miwrt_packages_note "$1"; set -e; }
 # what sysupgrade does: $1 the file list it made
-backup() { printf '%s\n' /etc/config/network > "$TMP/list"; miwrt_packages_note "$TMP/list"; }
+backup() { printf '%s\n' /etc/config/network > "$TMP/list"; hook "$TMP/list"; packed; }
+# sysupgrade ends, and with it the lock the hook took
+packed() { exec 9>&-; }
 # an update: only /etc/miwrt comes over, if it was in the archive
 update() {
 	backup
@@ -146,6 +155,48 @@ FREE=8000
 install_pending
 eq "$(line "$TMP/apk")" "add tcpdump" "with 8 MB free"
 eq "$(line "$PENDING")" miwrt-xray "what did not fit waits"
+
+# AdGuard Home needs more than the usual reserve
+image; printf '%s\n' tcpdump adguardhome >> "$WORLD"; update; take_wanted
+FREE=20000
+install_pending
+eq "$(line "$TMP/apk")" "add tcpdump" "with 20 MB free"
+eq "$(line "$PENDING")" adguardhome "what did not fit waits"
+
+# do the feeds answer? apk at work elsewhere, killed, one of ours dead, a foreign one dead
+image
+FEED_HOST='feeds.test'; mkdir -p "$R/etc/apk/repositories.d"; echo https://feeds.test/x > "$R/etc/apk/repositories.d/a.list"
+feeds_answer || fail "feeds that answer do not count"
+UPDATE='echo "ERROR: Unable to lock database: Resource temporarily unavailable"; return 99'; feeds_answer && fail "a locked database counts as an answer"
+UPDATE='return 137'; feeds_answer && fail "an apk that was killed counts as an answer"
+UPDATE='echo "WARNING: updating https://feeds.test/x: Connection refused"; echo "1 unavailable, 0 stale; 9 distinct packages available"; return 1'; feeds_answer && fail "a dead feed of ours counts as an answer"
+UPDATE='echo "WARNING: updating https://other.test/x: Connection refused"; echo "1 unavailable, 0 stale; 9 distinct packages available"; return 1'; feeds_answer || fail "a foreign feed that is dead holds the reinstall"
+UPDATE=$FINE
+
+# the VPN is on and Xray missing: it is on the list, once, and the rest stays
+image; echo tcpdump > "$PENDING"
+ENGINE='return 1'; want_engine; eq "$(line "$PENDING")" tcpdump "VPN off"
+ENGINE='echo miwrt-xray'; want_engine; want_engine; eq "$(line "$PENDING")" "tcpdump miwrt-xray" "VPN on without Xray"
+image; want_engine; eq "$(line "$PENDING")" miwrt-xray "VPN on without Xray, nothing else to do"
+image; ENGINE='echo "something else"'; want_engine; [ ! -e "$PENDING" ] || fail "something else than Xray on the list"
+
+# the storage is full: the backup goes on without the files that could not be written
+image; echo tcpdump >> "$WORLD"; mkdir "$WANTED" "$SERVICES_OFF"; backup
+eq "$(line "$TMP/list")" "/etc/config/network" "files that were not written"
+# a file on the list that a reinstall removed in the meantime
+image; printf '%s\n' /etc/config/network "$PENDING" > "$TMP/list"; hook "$TMP/list"; packed
+eq "$(line "$TMP/list")" "/etc/config/network" "a file that is gone"
+# while the archive is packed the reinstall leaves the files alone
+image; echo tcpdump > "$PENDING"
+( hook "$TMP/list"; : > "$TMP/packing"; sleep 1; [ -s "$PENDING" ] && : > "$TMP/still" ) &
+while [ ! -e "$TMP/packing" ]; do sleep 0.1; done
+install_pending; wait
+[ -e "$TMP/still" ] || fail "a reinstall removed a file while the archive was packed"
+[ ! -e "$PENDING" ] || fail "the reinstall did not finish after the backup"
+
+# an image with an empty list of its own (BusyBox's grep)
+image; echo tcpdump > "$WANTED"; : > "$WORLD"; take_wanted
+eq "$(line "$PENDING")" tcpdump "with an empty world file"
 
 # names from an archive are only ever names
 image; printf '%s\n' 'tcpdump' '--root=/x' 'a;b' '$(x)' '../x' > "$WANTED"; take_wanted

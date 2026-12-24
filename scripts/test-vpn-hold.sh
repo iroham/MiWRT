@@ -80,6 +80,7 @@ rules && route || fail "VPN on, Xray missing: no rules, the devices go out direc
 [ "$(alerts)" = 1 ] || fail "no message about the missing Xray"
 pass "VPN on, Xray missing: the devices wait, one message"
 
+[ "$(tool engine-wanted)" = miwrt-xray-xz ] || fail "the package to install is not named"
 tool prepare 2>/dev/null || true
 [ "$(alerts)" = 1 ] || fail "the message comes again and again"
 pass "a second start does not repeat the message"
@@ -97,10 +98,12 @@ pass "Xray back: the 30 s pass starts the VPN once"
 
 engine no; tool prepare 2>/dev/null || true; engine yes
 tool prepare || fail "Xray is there but prepare does not run"
+tool engine-wanted && fail "Xray is there and asked for again"
 rules && [ ! -e "$T/tmp/miwrt/tunnel-held" ] || fail "with Xray: the rules or the note are wrong"
 pass "Xray there: the VPN starts as before and the note is gone"
 
 engine no; conf false null; tool prepare 2>/dev/null && fail "prepare runs with the VPN off"
+tool engine-wanted && fail "VPN off, and Xray would be installed"
 ! rules && ! route || fail "VPN off, Xray missing: the rules are still there"
 [ ! -e "$T/tmp/miwrt/tunnel-held" ] || fail "VPN off: the note is still there"
 pass "VPN switched off without Xray: the devices go out directly"
