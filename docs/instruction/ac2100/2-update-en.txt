@@ -55,7 +55,9 @@ What an update keeps
   Everything under /etc/config, the app's data in /etc/miwrt, which services
   are enabled, and the marker that says the Wi-Fi defaults were already
   applied (so an update never resets your Wi-Fi). Packages you added with apk
-  are not kept; reinstall them after the update.
+  are not kept, but the router installs them again by itself once it is
+  online (System Log, lines with miwrt-packages). This works when you update
+  FROM a version newer than 2.3.1; from 2.3.1 or older, reinstall them by hand.
 
 Packages
   Packages come from the official OpenWrt 25.12 feeds for mipsel_24kc, which

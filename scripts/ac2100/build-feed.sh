@@ -9,10 +9,14 @@
 #     OUT  directory for the result (OUT/miwrt/*.apk and packages.adb) and the logs
 #     KEY  the apk signing key (private, PEM); without it the index is unsigned
 #
-# The packages built are the ones listed in PACKAGES below.
+# The packages built are the ones listed in PACKAGES and PPP below. PPP is
+# OpenWrt's own ppp package, brought to 2.5.5 by ppp-2.5.5.patch for its
+# security fixes: the image takes ppp and ppp-mod-pppoe from here, and the feed
+# has the plugins, because pppd loads only those of its own version.
 set -eu
 
 PACKAGES="miwrt-xray miwrt-xray-xz miwrt-tailscale"
+PPP="ppp ppp-mod-pppoe ppp-mod-pppol2tp ppp-mod-pptp ppp-mod-radius ppp-mod-passwordfd pppoe-discovery"
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
@@ -34,6 +38,14 @@ cat feeds.conf
 # with their build and run dependencies (Go, ca-bundle, xz, kmod-tun) from the other two
 ./scripts/feeds install -p miwrt $PACKAGES >> "$OUT/feeds.log" 2>&1 || { tail -n 20 "$OUT/feeds.log"; die "feed install failed"; }
 
+ppp=feeds/base/network/services/ppp
+[ -f "$ppp/Makefile" ] || die "no ppp package in the base feed"
+grep -q '^PKG_VERSION:=2\.5\.2$' "$ppp/Makefile" || die "the SDK's ppp is not 2.5.2 any more: is ppp-2.5.5.patch still needed?"
+patch -d "$ppp" -p1 -s --no-backup-if-mismatch < "$HERE/ppp-2.5.5.patch" || die "ppp-2.5.5.patch does not apply"
+# the index of the feed still has the old recipe
+./scripts/feeds update -i base >> "$OUT/feeds.log" 2>&1 || { tail -n 20 "$OUT/feeds.log"; die "feed index failed"; }
+./scripts/feeds install -p base ppp >> "$OUT/feeds.log" 2>&1 || { tail -n 20 "$OUT/feeds.log"; die "ppp install failed"; }
+
 if [ -n "$KEY" ]; then
 	cp "$KEY" private-key.pem
 	chmod 600 private-key.pem
@@ -47,22 +59,26 @@ sed -i -E '/^(# )?CONFIG_(ALL|ALL_NONSHARED|ALL_KMODS|SIGNED_PACKAGES)[= ]/d' .c
 	echo "# CONFIG_ALL_NONSHARED is not set"
 	echo "# CONFIG_ALL_KMODS is not set"
 	if [ -n "$KEY" ]; then echo "CONFIG_SIGNED_PACKAGES=y"; else echo "# CONFIG_SIGNED_PACKAGES is not set"; fi
-	for p in $PACKAGES; do echo "CONFIG_PACKAGE_$p=m"; done
+	for p in $PACKAGES $PPP; do echo "CONFIG_PACKAGE_$p=m"; done
 } >> .config
 make defconfig > "$OUT/defconfig.log" 2>&1 || { tail -n 20 "$OUT/defconfig.log"; die "make defconfig failed"; }
-for p in $PACKAGES; do
+for p in $PACKAGES $PPP; do
 	grep -q "^CONFIG_PACKAGE_$p=m" .config || die "$p did not survive defconfig (a dependency missing?)"
 done
 
 # one source package makes both Xray packages; Tailscale is a source package of its own
-for s in miwrt-xray miwrt-tailscale; do
+for s in miwrt-xray miwrt-tailscale ppp; do
 	make package/$s/compile -j"$(nproc)" V=s >> "$OUT/compile.log" 2>&1 || { tail -n 80 "$OUT/compile.log"; die "compile of $s failed"; }
 done
 
 arch=$(sed -n 's/^CONFIG_TARGET_ARCH_PACKAGES="\(.*\)"/\1/p' .config)
 [ -n "$arch" ] || die "no package architecture in .config"
 src=bin/packages/$arch/miwrt
-for p in $PACKAGES; do
+# ppp belongs to the base feed; it is published in ours
+for p in $PPP; do
+	mv "bin/packages/$arch/base/$p"-[0-9]*.apk "$src/" || die "$p was not built"
+done
+for p in $PACKAGES $PPP; do
 	ls "$src/$p"-[0-9]*.apk > /dev/null 2>&1 || die "$p was not built"
 done
 make package/index V=s > "$OUT/index.log" 2>&1 || { tail -n 30 "$OUT/index.log"; die "index failed"; }

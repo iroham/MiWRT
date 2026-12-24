@@ -109,8 +109,8 @@ Step 5. First contact
     characters as printed and leave the slash out. If the serial could not be
     read the password is miwrt-ac2100 and the system log says so. Change it.
   - Status, Overview and the console greeting show
-    "MiWRT <version> ... (Redmi AC2100, OpenWrt 25.12.6)"; scripts see
-    OpenWrt 25.12.6.
+    "MiWRT <version> ... (Redmi AC2100, OpenWrt 25.12.7)"; scripts see
+    OpenWrt 25.12.7.
 
 Step 6. Run the hardware report and keep it
       sh /path/to/hw-report.sh > /tmp/report.txt
