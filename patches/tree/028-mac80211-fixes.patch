@@ -363,6 +363,142 @@ new file mode 100644
 + }
 + 
 + void ieee80211_txq_init(struct ieee80211_sub_if_data *sdata,
+diff --git a/package/kernel/mac80211/patches/subsys/494-wifi-mac80211-do-not-pass-AP-VLANs-to-the-driver-on.patch b/package/kernel/mac80211/patches/subsys/494-wifi-mac80211-do-not-pass-AP-VLANs-to-the-driver-on.patch
+new file mode 100644
+--- /dev/null
++++ b/package/kernel/mac80211/patches/subsys/494-wifi-mac80211-do-not-pass-AP-VLANs-to-the-driver-on.patch
+@@ -0,0 +1,41 @@
++From: Felix Fietkau <nbd@nbd.name>
++Date: Thu, 29 Oct 2026 08:34:03 +0100
++Subject: [PATCH] wifi: mac80211: do not pass AP VLANs to the driver on
++ hardware restart
++
++ieee80211_reconfig() calls ieee80211_assign_chanctx() for each active
++link of every running interface, and drv_change_vif_links() for every
++MLD. An AP VLAN is never added to the driver, so both calls fail
++check_sdata_in_driver() for it. Since an AP VLAN tracks the channel
++context of its AP, the first hardware restart after boot with an AP
++VLAN up warns, as does a WoWLAN resume where drv_resume() returns 1:
++
++  ap-mld0.sta1: Failed check-sdata-in-driver check, flags: 0x1
++  WARNING: CPU: 0 PID: 617 at drv_assign_vif_chanctx+0x1c4/0x1e0 [mac80211]
++  Call trace:
++   drv_assign_vif_chanctx+0x1c4/0x1e0 [mac80211] (P)
++   ieee80211_reconfig+0x7a8/0x1a30 [mac80211]
++   ieee80211_restart_work+0x110/0x180 [mac80211]
++
++Skip AP VLANs in that loop, as the loop that adds the interfaces back
++to the driver already does, and as ieee80211_vif_update_links() does
++for drv_change_vif_links(). The loop has nothing else to do for an AP
++VLAN: its stations are added back together with those of the AP further
++down.
++
++Fixes: 4d76d21bd700 ("mac80211: assign VLAN channel contexts")
++Fixes: 90233b0ad215 ("wifi: mac80211: Create separate links for VLAN interfaces")
++Signed-off-by: Felix Fietkau <nbd@nbd.name>
++
++--- a/net/mac80211/util.c
+++++ b/net/mac80211/util.c
++@@ -2071,7 +2071,8 @@ int ieee80211_reconfig(struct ieee80211_
++ 		unsigned int link_id;
++ 		u32 active_links = 0;
++ 
++-		if (!ieee80211_sdata_running(sdata))
+++		if (!ieee80211_sdata_running(sdata) ||
+++		    sdata->vif.type == NL80211_IFTYPE_AP_VLAN)
++ 			continue;
++ 
++ 		if (ieee80211_vif_is_mld(&sdata->vif)) {
+diff --git a/package/kernel/mac80211/patches/subsys/514-wifi-mac80211-don-t-reset-the-AP_VLAN-tailroom-count.patch b/package/kernel/mac80211/patches/subsys/514-wifi-mac80211-don-t-reset-the-AP_VLAN-tailroom-count.patch
+new file mode 100644
+--- /dev/null
++++ b/package/kernel/mac80211/patches/subsys/514-wifi-mac80211-don-t-reset-the-AP_VLAN-tailroom-count.patch
+@@ -0,0 +1,85 @@
++From: Felix Fietkau <nbd@nbd.name>
++Date: Mon, 16 Nov 2026 06:06:05 +0100
++Subject: [PATCH] wifi: mac80211: don't reset the AP_VLAN tailroom counter on
++ restart
++
++Since commit 624ff4b210ec ("mac80211: clear crypto tx tailroom counter
++upon keys enable"), ieee80211_reconfig() resets and recounts the
++tailroom counters in one pass over local->interfaces. The call of
++ieee80211_reenable_keys() for an AP clears the counter of each of its
++AP_VLANs and adds the software keys of the AP to it. The later call for
++the AP_VLAN clears the counter again, so the AP_VLAN loses the software
++keys of its AP. An AP_VLAN that comes before its AP in the list loses
++its own keys instead.
++
++When the AP_VLAN is deleted, ieee80211_free_keys() then warns:
++
++  WARN_ON_ONCE(sdata->crypto_tx_tailroom_needed_cnt !=
++               master->crypto_tx_tailroom_needed_cnt);
++
++A removal of a software key of the AP in between can take the AP_VLAN
++counter below zero, and decrease_tailroom_need_count() then warns
++first. Reachable via a hardware restart while an AP_VLAN is up and the
++device leaves a key of its AP, such as an IGTK, to software.
++
++Have each running AP_VLAN count its own keys on top of the count that
++its AP sets, by restoring the keys of the AP_VLANs after those of all
++other interfaces. A closed AP_VLAN is not on the list of its AP, so it
++still clears its own counter.
++
++Fixes: 624ff4b210ec ("mac80211: clear crypto tx tailroom counter upon keys enable")
++Signed-off-by: Felix Fietkau <nbd@nbd.name>
++---
++--- a/net/mac80211/key.c
+++++ b/net/mac80211/key.c
++@@ -978,8 +978,12 @@ void ieee80211_reenable_keys(struct ieee
++ 
++ 	lockdep_assert_wiphy(sdata->local->hw.wiphy);
++ 
++-	sdata->crypto_tx_tailroom_needed_cnt = 0;
++-	sdata->crypto_tx_tailroom_pending_dec = 0;
+++	/* the AP of a running AP_VLAN sets the count of the AP_VLAN */
+++	if (sdata->vif.type != NL80211_IFTYPE_AP_VLAN ||
+++	    !ieee80211_sdata_running(sdata)) {
+++		sdata->crypto_tx_tailroom_needed_cnt = 0;
+++		sdata->crypto_tx_tailroom_pending_dec = 0;
+++	}
++ 
++ 	if (sdata->vif.type == NL80211_IFTYPE_AP) {
++ 		list_for_each_entry(vlan, &sdata->u.ap.vlans, u.vlan.list) {
++--- a/net/mac80211/util.c
+++++ b/net/mac80211/util.c
++@@ -1884,6 +1884,22 @@ static void ieee80211_reconfig_ap_links(
++ 	}
++ }
++ 
+++static void ieee80211_reconfig_keys(struct ieee80211_local *local)
+++{
+++	struct ieee80211_sub_if_data *sdata;
+++
+++	list_for_each_entry(sdata, &local->interfaces, list) {
+++		if (sdata->vif.type != NL80211_IFTYPE_AP_VLAN)
+++			ieee80211_reenable_keys(sdata);
+++	}
+++
+++	/* an AP_VLAN counts its own keys on top of the count of its AP */
+++	list_for_each_entry(sdata, &local->interfaces, list) {
+++		if (sdata->vif.type == NL80211_IFTYPE_AP_VLAN)
+++			ieee80211_reenable_keys(sdata);
+++	}
+++}
+++
++ int ieee80211_reconfig(struct ieee80211_local *local)
++ {
++ 	struct ieee80211_hw *hw = &local->hw;
++@@ -2262,9 +2278,7 @@ int ieee80211_reconfig(struct ieee80211_
++ 		}
++ 	}
++ 
++-	/* add back keys */
++-	list_for_each_entry(sdata, &local->interfaces, list)
++-		ieee80211_reenable_keys(sdata);
+++	ieee80211_reconfig_keys(local);
++ 
++ 	/* re-enable multi-link for client interfaces */
++ 	list_for_each_entry(sdata, &local->interfaces, list) {
 diff --git a/package/kernel/mac80211/patches/subsys/516-wifi-mac80211-disable-decap-offload-for-a-key-not-in.patch b/package/kernel/mac80211/patches/subsys/516-wifi-mac80211-disable-decap-offload-for-a-key-not-in.patch
 new file mode 100644
 --- /dev/null
@@ -532,6 +668,103 @@ new file mode 100644
 +-		ieee80211_wake_queues_by_reason(hw, IEEE80211_MAX_QUEUE_MAP,
 +-						IEEE80211_QUEUE_STOP_REASON_SUSPEND,
 +-						false);
++ 		ieee80211_handle_reconfig_failure(local);
++ 		return res;
++ 	}
+diff --git a/package/kernel/mac80211/patches/subsys/549-wifi-mac80211-do-not-free-the-virtual-monitor-in-a-f.patch b/package/kernel/mac80211/patches/subsys/549-wifi-mac80211-do-not-free-the-virtual-monitor-in-a-f.patch
+new file mode 100644
+--- /dev/null
++++ b/package/kernel/mac80211/patches/subsys/549-wifi-mac80211-do-not-free-the-virtual-monitor-in-a-f.patch
+@@ -0,0 +1,92 @@
++From: Felix Fietkau <nbd@nbd.name>
++Date: Sat, 21 Nov 2026 16:05:38 +0100
++Subject: [PATCH] wifi: mac80211: do not free the virtual monitor in a failed
++ reconfig
++
++When drv_add_interface() fails for the virtual monitor in
++ieee80211_reconfig(), mac80211 clears local->monitor_sdata without
++local->iflist_mtx and frees the sdata after synchronize_net() alone.
++ieee80211_iterate_interfaces() reads the pointer under iflist_mtx and
++not under RCU, so a driver thread in it can call its iterator on the
++freed sdata. The channel context of the virtual monitor also stays on
++local->chanctx_list, since nothing releases it.
++
++Leave the virtual monitor in place, and fail the reconfig at once, as
++for any other interface whose add fails. The shutdown that follows
++frees the virtual monitor in ieee80211_del_virtual_monitor(), which
++unpublishes it under iflist_mtx and releases its channel context. As
++for every channel context after a failed reconfig, drv_remove_chanctx()
++warns on that release.
++
++Also mark the virtual monitor as not in the driver in
++ieee80211_handle_reconfig_failure(), as for the interfaces on
++local->interfaces. The teardown then does not call the driver for it.
++In a hardware restart with a failed drv_start(), the teardown called
++the driver to remove a virtual monitor that the driver no longer had.
++Until the shutdown, let the interface walks skip the virtual monitor
++under IEEE80211_IFACE_SKIP_SDATA_NOT_IN_DRIVER, as they skip those
++interfaces. Where the add of a later interface fails, the rollback
++removes the virtual monitor from the driver with the interfaces added
++before, since the teardown no longer does.
++
++Fixes: 685fb72b63fa ("mac80211: iterate the virtual monitor interface")
++Fixes: 55de908ab292 ("mac80211: use channel contexts")
++Fixes: f6837ba8c98a ("mac80211: handle failed restart/resume better")
++Signed-off-by: Felix Fietkau <nbd@nbd.name>
++---
++--- a/net/mac80211/util.c
+++++ b/net/mac80211/util.c
++@@ -781,6 +781,8 @@ static void __iterate_interfaces(struct
++ 				      lockdep_is_held(&local->hw.wiphy->mtx));
++ 	if (sdata && ieee80211_hw_check(&local->hw, WANT_MONITOR_VIF) &&
++ 	    (iter_flags & IEEE80211_IFACE_ITER_RESUME_ALL || !active_only ||
+++	     sdata->flags & IEEE80211_SDATA_IN_DRIVER) &&
+++	    (!(iter_flags & IEEE80211_IFACE_SKIP_SDATA_NOT_IN_DRIVER) ||
++ 	     sdata->flags & IEEE80211_SDATA_IN_DRIVER))
++ 		iterator(data, sdata->vif.addr, &sdata->vif);
++ }
++@@ -858,6 +860,8 @@ __ieee80211_iterate_interfaces(struct ie
++ 
++ 	if (monitor && ieee80211_hw_check(&local->hw, WANT_MONITOR_VIF) &&
++ 	    (iter_flags & IEEE80211_IFACE_ITER_RESUME_ALL || !active_only ||
+++	     monitor->flags & IEEE80211_SDATA_IN_DRIVER) &&
+++	    (!(iter_flags & IEEE80211_IFACE_SKIP_SDATA_NOT_IN_DRIVER) ||
++ 	     monitor->flags & IEEE80211_SDATA_IN_DRIVER))
++ 		return &monitor->vif;
++ 
++@@ -1702,6 +1706,10 @@ static void ieee80211_handle_reconfig_fa
++ 	list_for_each_entry(sdata, &local->interfaces, list)
++ 		sdata->flags &= ~IEEE80211_SDATA_IN_DRIVER;
++ 
+++	sdata = wiphy_dereference(local->hw.wiphy, local->monitor_sdata);
+++	if (sdata)
+++		sdata->flags &= ~IEEE80211_SDATA_IN_DRIVER;
+++
++ 	/* Mark channel contexts as not being in the driver any more to avoid
++ 	 * removing them from the driver during the shutdown process...
++ 	 */
++@@ -2011,9 +2019,8 @@ int ieee80211_reconfig(struct ieee80211_
++ 		WARN_ON(local->resuming);
++ 		res = drv_add_interface(local, sdata);
++ 		if (WARN_ON(res)) {
++-			RCU_INIT_POINTER(local->monitor_sdata, NULL);
++-			synchronize_net();
++-			kfree(sdata);
+++			ieee80211_handle_reconfig_failure(local);
+++			return res;
++ 		}
++ 	}
++ 
++@@ -2047,6 +2054,12 @@ int ieee80211_reconfig(struct ieee80211_
++ 			    ieee80211_sdata_running(sdata))
++ 				drv_remove_interface(local, sdata);
++ 		}
+++
+++		sdata = wiphy_dereference(local->hw.wiphy,
+++					  local->monitor_sdata);
+++		if (sdata && ieee80211_hw_check(&local->hw, WANT_MONITOR_VIF))
+++			drv_remove_interface(local, sdata);
+++
 + 		ieee80211_handle_reconfig_failure(local);
 + 		return res;
 + 	}

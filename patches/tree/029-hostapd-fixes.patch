@@ -12,7 +12,7 @@ diff --git a/package/network/services/hostapd/Makefile b/package/network/service
  
  PKG_NAME:=hostapd
 -PKG_RELEASE:=3
-+PKG_RELEASE:=8
++PKG_RELEASE:=9
  
  PKG_SOURCE_URL:=https://w1.fi/hostap.git
  PKG_SOURCE_PROTO:=git
@@ -152,6 +152,18 @@ deleted file mode 100644
 - 		sta->flags |= WLAN_STA_AUTHORIZED;
 - 	} else {
 - 		sta->flags &= ~WLAN_STA_AUTHORIZED;
+diff --git a/package/network/services/hostapd/patches/110-mbedtls-TLS-crypto-option-initial-port.patch b/package/network/services/hostapd/patches/110-mbedtls-TLS-crypto-option-initial-port.patch
+--- a/package/network/services/hostapd/patches/110-mbedtls-TLS-crypto-option-initial-port.patch
++++ b/package/network/services/hostapd/patches/110-mbedtls-TLS-crypto-option-initial-port.patch
+@@ -5641,7 +5641,7 @@ Signed-off-by: Glenn Strauss <gstrauss@gluelogic.com>
+ +            }
+ +            if (blen >= clen && os_memcmp(ciphers, buf, clen) == 0
+ +                && (blen == clen
+-+                    || (blen == clen+7 && os_memcmp(buf+clen, "-SHA256", 7)))) {
+++                    || (blen == clen+7 && os_memcmp(buf+clen, "-SHA256", 7) == 0))) {
+ +                if (1 >= idsz - (nids + 1)) {
+ +                    emsg(MSG_ERROR,
+ +                         "error: too many ciphers during list expand");
 diff --git a/package/network/services/hostapd/patches/820-AP-Drop-a-Re-Association-Request-frame-while-a-respo.patch b/package/network/services/hostapd/patches/820-AP-Drop-a-Re-Association-Request-frame-while-a-respo.patch
 new file mode 100644
 --- /dev/null

@@ -54,10 +54,12 @@ env:
   VERSION_STRING: r20260929-d958caf
   # userspace packages of this base are published under feed/<FEED_BASE>/.
   # The name also moves when a library that carries its date in its name
-  # does (libubox, libubus: patches/tree/020 and 021 made this "-2"). Every
+  # does (libubox, libubus: patches/tree/020 and 021 made this "-2"), and
+  # with the version of pppd, which loads only plugins built for itself
+  # (2.5.5: patches/tree/031 made this "-3"). Every
   # package is then built against the new library, and a router on an
   # earlier release keeps the feed that fits the libraries in its image.
-  FEED_BASE: main-d958caf-2
+  FEED_BASE: main-d958caf-3
   # The toolchain cache takes ~5 GB of the 10 GB Actions cache quota.
   CCACHE_MAXSIZE: 2G
   ARCH: aarch64_cortex-a73

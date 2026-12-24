@@ -24,7 +24,7 @@ Signed-off-by: Timofey Maykov <itnitro@gmail.com>
  #include <linux/etherdevice.h>
  #include <linux/hashtable.h>
  #include <linux/if_bridge.h>
-@@ -1460,6 +1463,60 @@ static int ppe_bridge_attr_set(struct ne
+@@ -1460,6 +1463,63 @@ static int ppe_bridge_attr_set(struct ne
  	}
  }
  
@@ -46,7 +46,8 @@ Signed-off-by: Timofey Maykov <itnitro@gmail.com>
 +	bool on;
 +	int ret;
 +
-+	ret = kstrtobool(val, &on);
++	/* No value means "set", as for any bool parameter. */
++	ret = kstrtobool(val ? val : "1", &on);
 +	if (ret)
 +		return ret;
 +
@@ -55,7 +56,7 @@ Signed-off-by: Timofey Maykov <itnitro@gmail.com>
 +		if (bridge_offload_fixed)
 +			ret = -EBUSY;
 +		else
-+			bridge_offload = on;
++			WRITE_ONCE(bridge_offload, on);
 +	}
 +	mutex_unlock(&bridge_offload_lock);
 +
@@ -63,11 +64,13 @@ Signed-off-by: Timofey Maykov <itnitro@gmail.com>
 +}
 +
 +static const struct kernel_param_ops bridge_offload_ops = {
++	.flags = KERNEL_PARAM_OPS_FL_NOARG,
 +	.set = bridge_offload_set,
 +	.get = param_get_bool,
 +};
 +
 +module_param_cb(bridge_offload, &bridge_offload_ops, &bridge_offload, 0644);
++__MODULE_PARM_TYPE(bridge_offload, "bool");
 +MODULE_PARM_DESC(bridge_offload, "Offload bridging of the PPE ports (default off)");
 +
 +static bool ppe_bridge_offload_enabled(void)
@@ -85,7 +88,7 @@ Signed-off-by: Timofey Maykov <itnitro@gmail.com>
  static int ppe_bridge_netdev_event(struct notifier_block *nb,
  				   unsigned long event, void *ptr)
  {
-@@ -1478,6 +1535,9 @@ static int ppe_bridge_netdev_event(struc
+@@ -1478,6 +1538,9 @@ static int ppe_bridge_netdev_event(struc
  		if (!netif_is_bridge_master(info->upper_dev))
  			break;
  
@@ -95,11 +98,11 @@ Signed-off-by: Timofey Maykov <itnitro@gmail.com>
  		if (info->linking)
  			ret = ppe_bridge_port_join(pb, dev, info->upper_dev,
  						   netdev_notifier_info_to_extack(&info->info));
-@@ -1572,6 +1632,9 @@ static int ppe_bridge_fdb_event(struct n
+@@ -1572,6 +1635,9 @@ static int ppe_bridge_fdb_event(struct n
  	struct ppe_bridge_fdb_work *fdb_work;
  	bool host_addr;
  
-+	if (!bridge_offload)
++	if (!READ_ONCE(bridge_offload))
 +		return 0;
 +
  	if (ctx && ctx != pb)
