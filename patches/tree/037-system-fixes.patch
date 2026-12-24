@@ -1,0 +1,1631 @@
+base-files, procd, ubox, umdns, uclient, ucode, uhttpd, wireguard-tools: fixes
+
+As in OpenWrt's main branch.
+
+diff --git a/package/base-files/files/etc/uci-defaults/11_network-migrate-bridges b/package/base-files/files/etc/uci-defaults/11_network-migrate-bridges
+--- a/package/base-files/files/etc/uci-defaults/11_network-migrate-bridges
++++ b/package/base-files/files/etc/uci-defaults/11_network-migrate-bridges
+@@ -21,12 +21,21 @@ migrate_ports() {
+ 
+ migrate_bridge() {
+ 	local config="$1"
+-	local type ifname
++	local type ifname device
+ 
+ 	config_get type "$config" type
+ 	[ "$type" != "bridge" ] && return
+ 
+ 	config_get ifname "$config" ifname
++	config_get device "$config" device
++
++	# netifd uses the "device" option and ignores the bridge created
++	# for "type bridge", unless "device" names that bridge itself.
++	# Creating a bridge without ports would detach the interface.
++	if [ -z "$ifname" ] && [ -n "$device" ] && [ "$device" != "br-$config" ]; then
++		uci -q delete network.$config.type
++		return
++	fi
+ 
+ 	uci -q batch <<-EOF
+ 		add network device
+diff --git a/package/base-files/files/sbin/sysupgrade b/package/base-files/files/sbin/sysupgrade
+--- a/package/base-files/files/sbin/sysupgrade
++++ b/package/base-files/files/sbin/sysupgrade
+@@ -191,7 +191,7 @@ build_list_of_backup_overlay_files() {
+ 		local conffiles=$1.conffiles
+ 		local keepfiles=$1.keepfiles
+ 
+-		list_conffiles | cut -f2 -d ' ' | sort -u > "$conffiles"
++		list_conffiles | awk '{ print $1 }' | sort -u > "$conffiles"
+ 
+ 		# backup files from /etc/sysupgrade.conf and /lib/upgrade/keep.d, but
+ 		# ignore those aready controlled by opkg conffiles
+diff --git a/package/libs/uclient/Makefile b/package/libs/uclient/Makefile
+--- a/package/libs/uclient/Makefile
++++ b/package/libs/uclient/Makefile
+@@ -1,7 +1,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=uclient
+-PKG_RELEASE=1
++PKG_RELEASE:=3
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL=$(PROJECT_GIT)/project/uclient.git
+diff --git a/package/libs/uclient/patches/001-uclient-http-increase-read-buffer-size-to-16-KiB.patch b/package/libs/uclient/patches/001-uclient-http-increase-read-buffer-size-to-16-KiB.patch
+new file mode 100644
+--- /dev/null
++++ b/package/libs/uclient/patches/001-uclient-http-increase-read-buffer-size-to-16-KiB.patch
+@@ -0,0 +1,57 @@
++From 23cfbb7414aa5c9d87af23ab3daf3f5f0c56a956 Mon Sep 17 00:00:00 2001
++From: Hauke Mehrtens <hauke@hauke-m.de>
++Date: Sat, 12 Dec 2026 22:11:38 +0100
++Subject: uclient-http: increase read buffer size to 16 KiB
++
++The HTTP header parser only looks at the first ustream read buffer, so
++a header line must fit into a single buffer, with one byte to spare for
++the look-ahead that detects folded header lines. The libubox default
++read buffer is 4 KiB. When a longer header line is received the buffer
++fills up, reading stops and the request hangs until the timeout
++triggers.
++
++github.com currently sends a Content-Security-Policy header of 4424
++bytes, so all downloads from github.com fail with:
++  Connection error: Connection timed out
++
++Use a 16 KiB read buffer for HTTP and HTTPS connections.
++
++Link: https://github.com/openwrt/uclient/pull/30
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ uclient-http.c | 10 ++++++++++
++ 1 file changed, 10 insertions(+)
++
++--- a/uclient-http.c
+++++ b/uclient-http.c
++@@ -34,6 +34,14 @@
++ #include "uclient-utils.h"
++ #include "uclient-backend.h"
++ 
+++/*
+++ * The header parser only looks at the first ustream read buffer, so every
+++ * response header line has to fit into a single buffer. The libubox default
+++ * of 4 KiB is too small, e.g. github.com sends a Content-Security-Policy
+++ * header line of more than 4 KiB.
+++ */
+++#define UCLIENT_HTTP_READ_BUF_LEN	(16 * 1024)
+++
++ enum auth_type {
++ 	AUTH_TYPE_UNKNOWN,
++ 	AUTH_TYPE_NONE,
++@@ -933,6 +941,7 @@ static int uclient_setup_http(struct ucl
++ 	uh->ssl = false;
++ 
++ 	us->string_data = true;
+++	us->r.buffer_len = UCLIENT_HTTP_READ_BUF_LEN;
++ 	us->notify_state = uclient_notify_state;
++ 	us->notify_read = uclient_notify_read;
++ 	us->notify_write = uclient_notify_write;
++@@ -1019,6 +1028,7 @@ static int uclient_setup_https(struct uc
++ 		return UCLIENT_ERROR_CONNECT;
++ 
++ 	us->string_data = true;
+++	us->r.buffer_len = UCLIENT_HTTP_READ_BUF_LEN;
++ 	us->notify_state = uclient_ssl_notify_state;
++ 	us->notify_read = uclient_ssl_notify_read;
++ 	us->notify_write = uclient_ssl_notify_write;
+diff --git a/package/network/services/uhttpd/Makefile b/package/network/services/uhttpd/Makefile
+--- a/package/network/services/uhttpd/Makefile
++++ b/package/network/services/uhttpd/Makefile
+@@ -5,7 +5,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=uhttpd
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL=$(PROJECT_GIT)/project/uhttpd.git
+diff --git a/package/network/services/umdns/Makefile b/package/network/services/umdns/Makefile
+--- a/package/network/services/umdns/Makefile
++++ b/package/network/services/umdns/Makefile
+@@ -8,13 +8,13 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=umdns
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ 
+ PKG_SOURCE_URL=$(PROJECT_GIT)/project/mdnsd.git
+ PKG_SOURCE_PROTO:=git
+-PKG_SOURCE_DATE:=2026-06-27
+-PKG_SOURCE_VERSION:=dbee55098c2e7a0a76feec414a11d76838572918
+-PKG_MIRROR_HASH:=726e7874f7399fd286d81479ff00cb1cdd231cf3a25b8f89e4a9a1c45bb670bc
++PKG_SOURCE_DATE:=2026-10-04
++PKG_SOURCE_VERSION:=defe7ccfd20281b9ef4dfa45437813386a64f8ba
++PKG_MIRROR_HASH:=9069cf95ed96b7a5285cf3ff9dbd0f23244f3232b2507812fda4bdb03721bc20
+ 
+ PKG_MAINTAINER:=John Crispin <john@phrozen.org>
+ PKG_LICENSE:=LGPL-2.1
+@@ -39,6 +39,7 @@ endef
+ define Package/umdns/install
+ 	$(INSTALL_DIR) \
+ 		$(1)/usr/sbin \
++		$(1)/etc/capabilities \
+ 		$(1)/etc/init.d \
+ 		$(1)/etc/config \
+ 		$(1)/usr/share/ucode/cli/modules
+@@ -46,6 +47,7 @@ define Package/umdns/install
+ 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/umdns $(1)/usr/sbin/
+ 	$(INSTALL_BIN) ./files/umdns.init $(1)/etc/init.d/umdns
+ 	$(INSTALL_CONF) ./files/umdns.config $(1)/etc/config/umdns
++	$(INSTALL_DATA) ./files/umdns.capabilities $(1)/etc/capabilities/umdns.json
+ 	$(call InstallSeccomp,$(1),./files/umdns.json)
+ endef
+ 
+diff --git a/package/network/services/umdns/files/umdns.capabilities b/package/network/services/umdns/files/umdns.capabilities
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/umdns/files/umdns.capabilities
+@@ -0,0 +1,7 @@
++{
++	"bounding": [],
++	"effective": [],
++	"ambient": [],
++	"permitted": [],
++	"inheritable": []
++}
+diff --git a/package/network/services/umdns/files/umdns.init b/package/network/services/umdns/files/umdns.init
+--- a/package/network/services/umdns/files/umdns.init
++++ b/package/network/services/umdns/files/umdns.init
+@@ -61,6 +61,7 @@ start_service() {
+ 	procd_close_trigger
+ 	[ "$(uci get umdns.@umdns[-1].jail)" = 1 ] && {
+ 		procd_add_jail umdns ubus log udebug
++		procd_set_param capabilities /etc/capabilities/umdns.json
+ 		[ -d /etc/umdns ] && procd_add_jail_mount "/etc/umdns"
+ 	}
+ 	procd_close_instance
+diff --git a/package/network/utils/wireguard-tools/Makefile b/package/network/utils/wireguard-tools/Makefile
+--- a/package/network/utils/wireguard-tools/Makefile
++++ b/package/network/utils/wireguard-tools/Makefile
+@@ -11,7 +11,7 @@ include $(TOPDIR)/rules.mk
+ PKG_NAME:=wireguard-tools
+ 
+ PKG_VERSION:=1.0.20260223
+-PKG_RELEASE:=2
++PKG_RELEASE:=3
+ 
+ PKG_SOURCE:=wireguard-tools-$(PKG_VERSION).tar.xz
+ PKG_SOURCE_URL:=https://git.zx2c4.com/wireguard-tools/snapshot/
+diff --git a/package/network/utils/wireguard-tools/files/wireguard.uc b/package/network/utils/wireguard-tools/files/wireguard.uc
+--- a/package/network/utils/wireguard-tools/files/wireguard.uc
++++ b/package/network/utils/wireguard-tools/files/wireguard.uc
+@@ -68,10 +68,13 @@ function load_peers(cursor, iface) {
+ 		let peer_p_ka = peer_section.persistent_keepalive;
+ 		let peer_psk = peer_section.preshared_key;
+ 
+-		if (!peer_key)
++		if (!peer_key) {
++			warn('wireguard: ', iface, ', peer section ', peer_section['.name'], ': no public_key, skipping the peer\n');
+ 			return;
++		}
+ 
+ 		let peer_data = {
++			section: peer_section['.name'],
+ 			public_key: peer_key,
+ 			preshared_key: peer_psk,
+ 			endpoint_host: peer_eph,
+@@ -87,6 +90,68 @@ function load_peers(cursor, iface) {
+ 	return peers;
+ }
+ 
++const WG_KEY_RE = /^[A-Za-z0-9+/]{43}=$/;
++
++// wg's config parser refuses the whole configuration for one bad value, so a
++// peer section that uci holds broken takes the interface down with it. Each
++// value is checked against wg's own grammar here, and a refused one costs its
++// line instead of the tunnel. Every refusal is logged with the interface and
++// the peer's uci section, so the operator can find the offending section.
++function warn_peer(iface, peer, what) {
++	warn('wireguard: ', iface, ', peer ', peer.section, ' (', peer.public_key, '): omitting ', what, '\n');
++}
++
++function valid_wg_key(v) {
++	return type(v) == 'string' && match(v, WG_KEY_RE);
++}
++
++function valid_keepalive(v) {
++	if (type(v) != 'string' || v == '')
++		return false;
++	if (lc(v) == 'off')
++		return true;
++	return match(v, /^[0-9]{1,5}$/) && int(v) <= 65535;
++}
++
++// wg resolves a port name through /etc/services; the digits go to the config
++// as they are, because wg takes them either way and the config grammar wants a
++// number. Returns null for a port that wg would refuse.
++function port_number(v) {
++	if (type(v) != 'string' || v == '')
++		return null;
++	if (match(v, /^[0-9]+$/))
++		return (int(v) >= 1 && int(v) <= 65535) ? v : null;
++
++	let services = fs.readfile('/etc/services');
++	if (!services)
++		return null;
++
++	for (let line in split(services, '\n')) {
++		let fields = split(trim(line), /\s+/);
++		if (length(fields) >= 2 && fields[0] == v && match(fields[1], /\/udp$/))
++			return substr(fields[1], 0, index(fields[1], '/'));
++	}
++
++	return null;
++}
++
++// An address literal goes to wg as it is. A name resolves through nslookup,
++// the resolver busybox ships: ucode has no getaddrinfo, and the exit code
++// alone is not reliable across busybox versions, so the answer decides.
++function resolves(host) {
++	if (match(host, /^[0-9.]+$/) || index(host, ':') >= 0)
++		return true;
++
++	let proc = fs.popen(sprintf("nslookup '%s' 2>/dev/null", replace(host, "'", "'\\''")), 'r');
++	if (!proc)
++		return false;
++
++	let out = proc.read('all');
++	proc.close();
++
++	return index(out, 'Name:') >= 0;
++}
++
+ function proto_setup(proto) {
+ 	if (!wg_exists()) {
+ 		warn('WireGuard tools not found at ', WG, '\n');
+@@ -117,17 +182,33 @@ function proto_setup(proto) {
+ 	let ipv6_routes = [];
+ 
+ 	for (let peer in config.peers) {
++		if (!valid_wg_key(peer.public_key)) {
++			warn_peer(iface, peer, 'the peer: the public key is not a WireGuard key');
++			continue;
++		}
++
+ 		wg_config += '\n[Peer]\n';
+ 		wg_config += sprintf('PublicKey=%s\n', peer.public_key);
+ 
+-		if (peer.preshared_key)
+-			wg_config += sprintf('PresharedKey=%s\n', peer.preshared_key);
++		if (peer.preshared_key) {
++			if (valid_wg_key(peer.preshared_key))
++				wg_config += sprintf('PresharedKey=%s\n', peer.preshared_key);
++			else
++				warn_peer(iface, peer, 'PresharedKey: the value is not a WireGuard key');
++		}
+ 
+ 		if (peer.endpoint_host) {
+-			let eph = peer.endpoint_host;
+-			if (index(eph, ':') >= 0 && substr(eph, 0, 1) != '[')
+-				eph = sprintf('[%s]', eph);
+-			wg_config += sprintf('Endpoint=%s:%s\n', eph, peer.endpoint_port);
++			let port = port_number(peer.endpoint_port);
++			if (port == null)
++				warn_peer(iface, peer, sprintf('Endpoint: the port %s of host %s is neither a number nor a service name', peer.endpoint_port, peer.endpoint_host));
++			else if (!resolves(peer.endpoint_host))
++				warn_peer(iface, peer, sprintf('Endpoint: the host %s (port %s) does not resolve', peer.endpoint_host, port));
++			else {
++				let eph = peer.endpoint_host;
++				if (index(eph, ':') >= 0 && substr(eph, 0, 1) != '[')
++					eph = sprintf('[%s]', eph);
++				wg_config += sprintf('Endpoint=%s:%s\n', eph, port);
++			}
+ 		}
+ 
+ 		if (peer.allowed_ips) {
+@@ -148,8 +229,12 @@ function proto_setup(proto) {
+ 			}
+ 		}
+ 
+-		if (peer.persistent_keepalive)
+-			wg_config += sprintf('PersistentKeepalive=%s\n', peer.persistent_keepalive);
++		if (peer.persistent_keepalive) {
++			if (valid_keepalive(peer.persistent_keepalive))
++				wg_config += sprintf('PersistentKeepalive=%s\n', peer.persistent_keepalive);
++			else
++				warn_peer(iface, peer, sprintf('PersistentKeepalive: the value %s is neither 0-65535 nor off', peer.persistent_keepalive));
++		}
+ 	}
+ 
+ 	let wg_proc = fs.popen(sprintf('%s syncconf %s /dev/stdin', WG, iface), 'w');
+diff --git a/package/system/procd/Makefile b/package/system/procd/Makefile
+--- a/package/system/procd/Makefile
++++ b/package/system/procd/Makefile
+@@ -8,7 +8,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=procd
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL=$(PROJECT_GIT)/project/procd.git
+diff --git a/package/system/procd/patches/0001-hotplug-dispatch-only-accept-strings-in-the-env-arra.patch b/package/system/procd/patches/0001-hotplug-dispatch-only-accept-strings-in-the-env-arra.patch
+new file mode 100644
+--- /dev/null
++++ b/package/system/procd/patches/0001-hotplug-dispatch-only-accept-strings-in-the-env-arra.patch
+@@ -0,0 +1,34 @@
++From 4384418b5a8e8b5f24f6d70986453259d4d0ad3e Mon Sep 17 00:00:00 2001
++From: Hauke Mehrtens <hauke@hauke-m.de>
++Date: Sun, 13 Dec 2026 00:47:54 +0100
++Subject: hotplug-dispatch: only accept strings in the env array
++
++hotplug_call() reads every element of the "env" array with
++blobmsg_get_string(), but blobmsg_parse() only validates the array
++itself, not its elements. A caller can send numbers, nested tables or
++strings without a terminating NUL. procd then runs strlen() and
++strchr() past the end of the element and replaces the first '=' it
++finds there with a NUL. That byte is not restored when the name turns
++out to be invalid.
++
++Reject the call unless every element is a NUL terminated string.
++
++Fixes: 08938fe1cbc0 ("procd: add hotplug-call dispatcher")
++Link: https://github.com/openwrt/procd/pull/80
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ hotplug-dispatch.c | 3 ++-
++ 1 file changed, 2 insertions(+), 1 deletion(-)
++
++--- a/hotplug-dispatch.c
+++++ b/hotplug-dispatch.c
++@@ -197,7 +197,8 @@ static int hotplug_call(struct ubus_cont
++ 
++ 	blobmsg_parse(hotplug_policy, __HOTPLUG_MAX, tb, blobmsg_data(msg), blobmsg_len(msg));
++ 
++-	if (!tb[HOTPLUG_ENV])
+++	if (!tb[HOTPLUG_ENV] ||
+++	    blobmsg_check_array(tb[HOTPLUG_ENV], BLOBMSG_TYPE_STRING) < 0)
++ 		return UBUS_STATUS_INVALID_ARGUMENT;
++ 
++ 	tmpenv = environ;
+diff --git a/package/system/procd/patches/0002-hotplug-dispatch-only-pass-known-variables-to-hotplu.patch b/package/system/procd/patches/0002-hotplug-dispatch-only-pass-known-variables-to-hotplu.patch
+new file mode 100644
+--- /dev/null
++++ b/package/system/procd/patches/0002-hotplug-dispatch-only-pass-known-variables-to-hotplu.patch
+@@ -0,0 +1,161 @@
++From 3acd9fea61909f76981354b5e2b1e36d21586e07 Mon Sep 17 00:00:00 2001
++From: Hauke Mehrtens <hauke@hauke-m.de>
++Date: Sun, 13 Dec 2026 00:50:42 +0100
++Subject: hotplug-dispatch: only pass known variables to hotplug scripts
++
++hotplug.<subsystem> "call" copies the environment sent by the caller
++into the shell which runs /etc/hotplug.d/<subsystem>/* as root. The
++ubus ACLs grant this method to unprivileged, jailed daemons: the ntp
++user may call hotplug.ntp, the dnsmasq user hotplug.dhcp, hotplug.neigh
++and hotplug.tftp. Only LD_* and PATH were filtered, so such a caller
++could still set every other variable the shell or the OpenWrt shell
++libraries interpret. For example, /etc/hotplug.d/ntp/25-dnsmasqsec from
++the dnsmasq package runs "/etc/init.d/dnsmasq enabled", and
++/etc/rc.common then sources $IPKG_INSTROOT/lib/functions.sh and turns
++on "set -x" when INIT_TRACE is set. The same script calls
++procd_send_signal, which uses jshn.sh, and jshn.sh passes JSON_PREFIX
++to eval.
++
++A denylist cannot cover all of these. Do what systemd does with
++sd_notify() messages from services and accept only the variables which
++are known to be sent. These are ACTION, the variables of dnsmasq's
++dhcp-script.sh (MACADDR, IPADDR, HOSTNAME, TFTP_SIZE, TFTP_ADDR,
++TFTP_PATH and DNSMASQ_*) and of busybox's ntpd-hotplug (stratum,
++offset, freq_drift_ppm and poll_interval); chrony only sends ACTION.
++Everything else is dropped. ntpd-hotplug forwards its whole
++environment, the other variables in it (PWD, SHLVL, ...) are not used
++by any hotplug script. ASYNC=0 is still recognised. The names of
++dropped variables are logged at debug level 2, their values are not.
++
++Check the variable name by its length instead of temporarily replacing
++the '=' in the ubus message with a NUL.
++
++Fixes: https://github.com/openwrt/openwrt/security/advisories/GHSA-prm4-4v9v-r56r
++Fixes: 08938fe1cbc0 ("procd: add hotplug-call dispatcher")
++Reported-by: Koral Ilgun (@koralilgun)
++Reported-by: Travis Baldwin (@w116tjb)
++Link: https://github.com/openwrt/procd/pull/80
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ hotplug-dispatch.c | 88 +++++++++++++++++++++++++++++++++-------------
++ 1 file changed, 64 insertions(+), 24 deletions(-)
++
++--- a/hotplug-dispatch.c
+++++ b/hotplug-dispatch.c
++@@ -152,23 +152,64 @@ static int avl_envcmp(const void *k1, co
++ 	return strncmp(k1, k2, (tmp - (char *)k1) + 1);
++ }
++ 
++-/* validate NULL-terminated environment variable name */
++-static int validate_envvarname(const char *envvarname)
+++/*
+++ * Variables a hotplug.<subsystem> caller may pass to the scripts.
+++ *
+++ * The scripts run as root, but the ubus ACLs grant these methods to
+++ * unprivileged, jailed daemons (ntpd: hotplug.ntp; dnsmasq: hotplug.dhcp,
+++ * hotplug.neigh, hotplug.tftp). Accept only the variables these callers
+++ * send, so they cannot set anything the shell or the shell libraries
+++ * interpret (IFS, PS4, INIT_TRACE, IPKG_INSTROOT, LD_*, PATH, ...).
+++ * An entry ending in '*' matches every longer name with that prefix.
+++ */
+++static const char * const hotplug_env_vars[] = {
+++	"ACTION",
+++	/* dnsmasq dhcp-script.sh */
+++	"MACADDR", "IPADDR", "HOSTNAME",
+++	"TFTP_SIZE", "TFTP_ADDR", "TFTP_PATH",
+++	"DNSMASQ_*",
+++	/* busybox ntpd-hotplug */
+++	"stratum", "offset", "freq_drift_ppm", "poll_interval",
+++};
+++
+++static bool hotplug_env_allowed(const char *name, size_t len)
++ {
++-	const char *tmp = envvarname;
+++	size_t i;
+++
+++	for (i = 0; i < ARRAY_SIZE(hotplug_env_vars); i++) {
+++		const char *var = hotplug_env_vars[i];
+++		size_t vlen = strlen(var);
+++
+++		if (vlen && var[vlen - 1] == '*') {
+++			if (len >= vlen && !strncmp(name, var, vlen - 1))
+++				return true;
+++		} else if (len == vlen && !strncmp(name, var, len)) {
+++			return true;
+++		}
+++	}
+++
+++	return false;
+++}
+++
+++/* validate the name of a NAME=value environment variable */
+++static bool validate_envvarname(const char *name, size_t len)
+++{
+++	size_t i;
+++
+++	if (!len)
+++		return false;
++ 
++ 	/* check for illegal characters in env variable name */
++-	while (tmp[0] != '\0') {
++-		if (!((tmp[0] >= 'a' && tmp[0] <= 'z') ||
++-		      (tmp[0] >= 'A' && tmp[0] <= 'Z') ||
++-		      (tmp[0] == '_') ||
+++	for (i = 0; i < len; i++) {
+++		if (!((name[i] >= 'a' && name[i] <= 'z') ||
+++		      (name[i] >= 'A' && name[i] <= 'Z') ||
+++		      (name[i] == '_') ||
++ 		      /* allow numbers unless they are at the first character */
++-		      ((tmp != envvarname) && tmp[0] >= '0' && tmp[0] <= '9')))
++-			return EINVAL;
++-		++tmp;
+++		      (i && name[i] >= '0' && name[i] <= '9')))
+++			return false;
++ 	}
++ 
++-	return 0;
+++	return true;
++ }
++ 
++ enum {
++@@ -227,28 +268,27 @@ static int hotplug_call(struct ubus_cont
++ 	/* then adding additional variables from ubus call */
++ 	blobmsg_for_each_attr(cur, tb[HOTPLUG_ENV], rem) {
++ 		char *enve = blobmsg_get_string(cur);
++-		if (!enve)
++-			continue;
++-
++-		if (!strncmp(enve, "LD_", 3))
++-			continue;
+++		size_t namelen;
++ 
++-		if (!strncmp(enve, "PATH=", 5))
+++		if (!enve)
++ 			continue;
++ 
++-		if (strlen(enve) < 3)
++-			continue;
+++		if (!strcmp(enve, "ASYNC=0"))
+++			async = false;
++ 
++ 		if (!(tmp = strchr(enve, '=')))
++ 			continue;
++ 
++-		*tmp = '\0';
++-		if (validate_envvarname(enve))
+++		namelen = tmp - enve;
+++		if (!validate_envvarname(enve, namelen))
++ 			continue;
++-		*tmp = '=';
++ 
++-		if (!strcmp(enve, "ASYNC=0"))
++-			async = false;
+++		/* the name is checked, log it but not the value */
+++		if (!hotplug_env_allowed(enve, namelen)) {
+++			DEBUG(2, "hotplug.%s: dropping variable %.*s\n",
+++			      subsys, (int)namelen, enve);
+++			continue;
+++		}
++ 
++ 		envle = calloc(1, sizeof(struct envlist));
++ 		if (!envle)
+diff --git a/package/system/procd/patches/0004-hotplug-only-accept-uevents-sent-by-the-kernel.patch b/package/system/procd/patches/0004-hotplug-only-accept-uevents-sent-by-the-kernel.patch
+new file mode 100644
+--- /dev/null
++++ b/package/system/procd/patches/0004-hotplug-only-accept-uevents-sent-by-the-kernel.patch
+@@ -0,0 +1,58 @@
++From 088a402ba6cbd16c7e08cbdd3333083b5808f148 Mon Sep 17 00:00:00 2001
++From: Hauke Mehrtens <hauke@hauke-m.de>
++Date: Sun, 13 Dec 2026 00:08:50 +0100
++Subject: hotplug: only accept uevents sent by the kernel
++
++procd reads uevents from a NETLINK_KOBJECT_UEVENT socket and runs the
++hotplug.json rules for them as root, but it never checked who sent the
++message. Any process with CAP_NET_ADMIN in the user namespace owning
++procd's network namespace can send to the uevent multicast group. On
++OpenWrt this includes the non-root daemons dnsmasq, hostapd and
++wpa_supplicant, odhcpd and pppd, which keep CAP_NET_ADMIN.
++
++With a forged event such a process gets root: it controls the
++environment of the started handlers (e.g. LD_PRELOAD), the paths built
++from BUTTON, SUBSYSTEM, DEVNAME, DEVPATH and FIRMWARE, and the device
++numbers and node type passed to mknod().
++
++Use recvfrom() and drop every message which does not come from port id
++0. Only the kernel uses this port id, user space sockets always get a
++different one. netifd does the same check for its uevent socket.
++
++Fixes: https://github.com/openwrt/openwrt/security/advisories/GHSA-mj72-jhc6-x82j
++Fixes: 54108c71df64 ("fix hotplug")
++Reported-by: Jussi Kallioniemi (Radiant Bytes)
++Link: https://github.com/openwrt/procd/pull/79
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ plug/hotplug.c | 14 +++++++++++++-
++ 1 file changed, 13 insertions(+), 1 deletion(-)
++
++--- a/plug/hotplug.c
+++++ b/plug/hotplug.c
++@@ -566,12 +566,24 @@ static void hotplug_handler_debug(struct
++ 
++ static void hotplug_handler(struct uloop_fd *u, unsigned int ev)
++ {
+++	struct sockaddr_nl nls = {};
+++	socklen_t nlslen = sizeof(nls);
++ 	int i = 0;
++ 	static char buf[4096];
++-	int len = recv(u->fd, buf, sizeof(buf) - 1, MSG_DONTWAIT);
+++	int len = recvfrom(u->fd, buf, sizeof(buf) - 1, MSG_DONTWAIT,
+++			   (struct sockaddr *)&nls, &nlslen);
++ 	if (len < 1)
++ 		return;
++ 
+++	/*
+++	 * Any process with CAP_NET_ADMIN can send messages to the uevent
+++	 * multicast group. Only trust the kernel, which uses port id 0.
+++	 */
+++	if (nlslen != sizeof(nls) || nls.nl_pid != 0) {
+++		P_DEBUG(2, "Ignoring uevent from port id %u\n", nls.nl_pid);
+++		return;
+++	}
+++
++ 	buf[len] = '\0';
++ 
++ 	blob_buf_init(&b, 0);
+diff --git a/package/system/procd/patches/0005-hotplug-reject-DEVNAME-values-leaving-dev.patch b/package/system/procd/patches/0005-hotplug-reject-DEVNAME-values-leaving-dev.patch
+new file mode 100644
+--- /dev/null
++++ b/package/system/procd/patches/0005-hotplug-reject-DEVNAME-values-leaving-dev.patch
+@@ -0,0 +1,55 @@
++From e9c33ebee813ec41021537ec912969db541d8665 Mon Sep 17 00:00:00 2001
++From: Hauke Mehrtens <hauke@hauke-m.de>
++Date: Sun, 13 Dec 2026 00:32:56 +0100
++Subject: hotplug: reject DEVNAME values leaving /dev
++
++The makedev and rm rules in hotplug.json create and delete
++/dev/%DEVNAME%. A DEVNAME with a ".." path component made procd create
++or delete a file outside of /dev as root.
++
++systemd-udevd refuses such device names too. Drop uevents in which
++DEVNAME contains a ".." path component.
++
++Fixes: https://github.com/openwrt/openwrt/security/advisories/GHSA-mj72-jhc6-x82j
++Fixes: 54108c71df64 ("fix hotplug")
++Reported-by: Jussi Kallioniemi (Radiant Bytes)
++Link: https://github.com/openwrt/procd/pull/79
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ plug/hotplug.c | 18 ++++++++++++++++++
++ 1 file changed, 18 insertions(+)
++
++--- a/plug/hotplug.c
+++++ b/plug/hotplug.c
++@@ -564,6 +564,19 @@ static void hotplug_handler_debug(struct
++ 	free(str);
++ }
++ 
+++static bool hotplug_path_has_dotdot(const char *path)
+++{
+++	const char *s = path;
+++
+++	while ((s = strstr(s, "..")) != NULL) {
+++		if ((s == path || s[-1] == '/') && (s[2] == '\0' || s[2] == '/'))
+++			return true;
+++		s += 2;
+++	}
+++
+++	return false;
+++}
+++
++ static void hotplug_handler(struct uloop_fd *u, unsigned int ev)
++ {
++ 	struct sockaddr_nl nls = {};
++@@ -593,6 +606,11 @@ static void hotplug_handler(struct uloop
++ 
++ 		if (e) {
++ 			*e = '\0';
+++			/* the rules create and delete /dev/%DEVNAME% */
+++			if (!strcmp(&buf[i], "DEVNAME") && hotplug_path_has_dotdot(&e[1])) {
+++				ERROR("Ignoring uevent with invalid DEVNAME\n");
+++				return;
+++			}
++ 			blobmsg_add_string(&b, &buf[i], &e[1]);
++ 		}
++ 		i += l;
+diff --git a/package/system/ubox/Makefile b/package/system/ubox/Makefile
+--- a/package/system/ubox/Makefile
++++ b/package/system/ubox/Makefile
+@@ -5,9 +5,9 @@ PKG_RELEASE:=1
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL=$(PROJECT_GIT)/project/ubox.git
+-PKG_SOURCE_DATE:=2025-10-30
+-PKG_SOURCE_VERSION:=6f78fa496bf36c55864a41e353df7d13f04b1077
+-PKG_MIRROR_HASH:=41c28d9152cdf2998a4d867827655548f823de9de522a113a45ed1efef97d3ae
++PKG_SOURCE_DATE:=2026-12-12
++PKG_SOURCE_VERSION:=e3465c530454c6937ac468ab0d0cd9cfd0f5ad6f
++PKG_MIRROR_HASH:=b8294df695c332f90ea805e6d1205bde7011fec072f306814644992276f48473
+ CMAKE_INSTALL:=1
+ 
+ PKG_LICENSE:=GPL-2.0
+diff --git a/package/utils/ucode/Makefile b/package/utils/ucode/Makefile
+--- a/package/utils/ucode/Makefile
++++ b/package/utils/ucode/Makefile
+@@ -8,7 +8,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=ucode
+-PKG_RELEASE:=1
++PKG_RELEASE:=5
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL=https://github.com/jow-/ucode.git
+diff --git a/package/utils/ucode/patches/002-types-add-per-instance-prototype-support-for-extended-resources.patch b/package/utils/ucode/patches/002-types-add-per-instance-prototype-support-for-extended-resources.patch
+new file mode 100644
+--- /dev/null
++++ b/package/utils/ucode/patches/002-types-add-per-instance-prototype-support-for-extended-resources.patch
+@@ -0,0 +1,313 @@
++From c404fe2d65567f1b8fab91656515e911a60c224d Mon Sep 17 00:00:00 2001
++From: Jo-Philipp Wich <jo@mein.io>
++Date: Fri, 17 Apr 2026 15:02:43 +0200
++Subject: [PATCH] types: add per-instance prototype support for extended
++ resources
++
++Add support for storing an optional per-instance prototype slot in
++extended resource values. This allows individual resource instances
++to override the type-level prototype with their own prototype object.
++
++Changes:
++- Add hasproto flag to uc_resource_ext_t to track presence of instance proto
++- Add ucv_resource_new_prototyped() constructor for resources with instance proto
++- Add ucv_resource_hasproto(), ucv_resource_proto_get(), ucv_resource_proto_set()
++  helpers for managing instance prototypes
++- Add ucv_resource_create_prototyped() convenience wrapper
++- Update GC mark and cleanup to handle instance prototype slot
++- Update ucv_prototype_get/set() to check for instance prototype before
++  falling back to type-level prototype
++
++When an instance prototype is provided, it is chained to the type's
++prototype, ensuring proper prototype chain lookup.
++
++Signed-off-by: Jo-Philipp Wich <jo@mein.io>
++---
++ include/ucode/types.h |  37 ++++++++++++-
++ types.c               | 121 +++++++++++++++++++++++++++++++++++++-----
++ 2 files changed, 143 insertions(+), 15 deletions(-)
++
++--- a/include/ucode/types.h
+++++ b/include/ucode/types.h
++@@ -209,7 +209,8 @@ typedef struct {
++ 	uc_weakref_t ref;
++ 	uc_resource_type_t *type;
++ 
++-	uint32_t reserved:3;
+++	uint32_t reserved:2;
+++	uint32_t hasproto:1;
++ 	uint32_t persistent:1;
++ 	uint32_t uvcount:8;
++ 	uint32_t datasize:20;
++@@ -449,6 +450,7 @@ uc_resource_type_t *ucv_resource_type_lookup(uc_vm_t *, const char *);
++ 
++ uc_value_t *ucv_resource_new(uc_resource_type_t *, void *);
++ uc_value_t *ucv_resource_new_ex(uc_vm_t *, uc_resource_type_t *, void **, size_t, size_t);
+++uc_value_t *ucv_resource_new_with_proto(uc_vm_t *, uc_resource_type_t *, void **, size_t, size_t, uc_value_t *);
++ void *ucv_resource_data(uc_value_t *uv, const char *);
++ void **ucv_resource_dataptr(uc_value_t *, const char *);
++ uc_value_t *ucv_resource_value_get(uc_value_t *, size_t);
++@@ -491,6 +493,17 @@ ucv_resource_create_ex(uc_vm_t *vm, const char *type, void **data, size_t uvcoun
++     return ucv_resource_new_ex(vm, t, data, uvcount, datasize);
++ }
++ 
+++static inline uc_value_t *
+++ucv_resource_create_with_proto(uc_vm_t *vm, const char *type, void **data, size_t uvcount, size_t datasize, uc_value_t *proto)
+++{
+++    uc_resource_type_t *t = NULL;
+++
+++    if (type && (t = ucv_resource_type_lookup(vm, type)) == NULL)
+++        return NULL;
+++
+++    return ucv_resource_new_with_proto(vm, t, data, uvcount, datasize, proto);
+++}
+++
++ static inline bool
++ ucv_resource_is_extended(uc_value_t *uv)
++ {
++@@ -519,6 +532,28 @@ ucv_resource_persistent_set(uc_value_t *uv, bool persistent)
++ 	return true;
++ }
++ 
+++static inline bool
+++ucv_resource_hasproto(uc_value_t *uv)
+++{
+++	uc_resource_ext_t *res = (uc_resource_ext_t *)uv;
+++
+++	return ucv_resource_is_extended(uv) && res->hasproto;
+++}
+++
+++#define UCV_RESOURCE_PROTO_IDX ((size_t)-1)
+++
+++static inline uc_value_t *
+++ucv_resource_proto_get(uc_value_t *uv)
+++{
+++	return ucv_resource_value_get(uv, UCV_RESOURCE_PROTO_IDX);
+++}
+++
+++static inline bool
+++ucv_resource_proto_set(uc_value_t *uv, uc_value_t *proto)
+++{
+++	return ucv_resource_value_set(uv, UCV_RESOURCE_PROTO_IDX, proto);
+++}
+++
++ uc_value_t *ucv_regexp_new(const char *, bool, bool, bool, char **);
++ 
++ uc_value_t *ucv_upvalref_new(size_t);
++--- a/types.c
+++++ b/types.c
++@@ -102,7 +102,7 @@ ucv_resource_values(uc_resource_ext_t *res)
++ {
++ 	void *data;
++ 
++-	if (!ucv_resource_is_extended((uc_value_t *)res) || !res->uvcount)
+++	if (!res->uvcount && !res->hasproto)
++ 		return NULL;
++ 
++ 	data = res + 1;
++@@ -220,10 +220,11 @@ ucv_gc_mark(uc_value_t *uv)
++ 				ucv_set_mark(uv);
++ 
++ 			values = ucv_resource_values(res);
+++
++ 			if (!values)
++ 				break;
++ 
++-			for (i = 0; i < res->uvcount; i++)
+++			for (i = 0; i < (size_t)res->uvcount + res->hasproto; i++)
++ 				ucv_gc_mark(values[i]);
++ 		}
++ 
++@@ -312,19 +313,18 @@ ucv_free(uc_value_t *uv, bool retain)
++ 	case UC_RESOURCE:
++ 		if (uv->ext_flag) {
++ 			uc_resource_ext_t *res = (uc_resource_ext_t *)uv;
+++			void *data = res + 1;
++ 			uc_value_t **values;
++ 
++ 			values = ucv_resource_values(res);
+++
++ 			if (values) {
++-				for (i = 0; i < res->uvcount; i++)
+++				for (i = 0; i < (size_t)res->uvcount + res->hasproto; i++)
++ 					ucv_put_value(values[i], retain);
++ 			}
++ 
++-			if (res->type && res->type->free) {
++-				void *data = res + 1;
++-
+++			if (res->type && res->type->free)
++ 				res->type->free(data);
++-			}
++ 
++ 			ref = &res->ref;
++ 		}
++@@ -1298,8 +1298,45 @@ ucv_resource_new_ex(uc_vm_t *vm, uc_resource_type_t *type, void **data, size_t u
++ 	assert(datasize < (8 << 20));
++ 
++ 	size = sizeof(*res);
+++	size += datasize = (datasize + 7) & ~7;
++ 	size += uvcount * sizeof(uc_value_t *);
+++
+++	res = xalloc(size);
+++	res->header.type = UC_RESOURCE;
+++	res->header.refcount = 1;
+++	res->header.ext_flag = 1;
+++	res->type = type;
+++	res->uvcount = uvcount;
+++	res->datasize = datasize / 8;
+++	res->hasproto = 0;
+++	if (data)
+++		*data = res + 1;
+++
+++	if (vm && uvcount) {
+++		ucv_ref_tail(&vm->values, &res->ref);
+++		vm->alloc_refs++;
+++	}
+++
+++	return &res->header;
+++}
+++
+++uc_value_t *
+++ucv_resource_new_with_proto(uc_vm_t *vm, uc_resource_type_t *type, void **data, size_t uvcount, size_t datasize, uc_value_t *proto)
+++{
+++	uc_resource_ext_t *res;
+++	size_t size;
+++	uc_value_t **values;
+++
+++	assert(uvcount < (1 << 8));
+++	assert(datasize < (8 << 20));
+++
+++	/* If no proto provided, fall back to type->proto (no instance proto slot) */
+++	if (!proto)
+++		return ucv_resource_new_ex(vm, type, data, uvcount, datasize);
+++
+++	size = sizeof(*res);
++ 	size += datasize = (datasize + 7) & ~7;
+++	size += (uvcount + 1) * sizeof(uc_value_t *);
++ 
++ 	res = xalloc(size);
++ 	res->header.type = UC_RESOURCE;
++@@ -1308,6 +1345,8 @@ ucv_resource_new_ex(uc_vm_t *vm, uc_resource_type_t *type, void **data, size_t u
++ 	res->type = type;
++ 	res->uvcount = uvcount;
++ 	res->datasize = datasize / 8;
+++	res->hasproto = 1;
+++
++ 	if (data)
++ 		*data = res + 1;
++ 
++@@ -1316,6 +1355,13 @@ ucv_resource_new_ex(uc_vm_t *vm, uc_resource_type_t *type, void **data, size_t u
++ 		vm->alloc_refs++;
++ 	}
++ 
+++	/* Chain the given proto to type->proto so prototype lookup works correctly */
+++	if (type)
+++		ucv_prototype_set(proto, ucv_get(type->proto));
+++
+++	values = (uc_value_t **)((char *)(res + 1) + datasize);
+++	values[0] = proto;
+++
++ 	return &res->header;
++ }
++ 
++@@ -1343,8 +1389,9 @@ ucv_resource_data(uc_value_t *uv, const char *name)
++ 
++ 	if (uv->ext_flag) {
++ 		uc_resource_ext_t *res = (uc_resource_ext_t *)uv;
+++		void *data = res + 1;
++ 
++-		return res + 1;
+++		return data;
++ 	}
++ 	else {
++ 		uc_resource_t *res = (uc_resource_t *)uv;
++@@ -1370,10 +1417,20 @@ ucv_resource_value_get(uc_value_t *uv, size_t idx)
++ 	uc_resource_ext_t *res = (uc_resource_ext_t *)uv;
++ 	uc_value_t **uvdata = ucv_resource_values(res);
++ 
++-	if (!uvdata || idx >= res->uvcount)
+++	if (!uvdata)
++ 		return NULL;
++ 
++-	return uvdata[idx];
+++	if (idx == UCV_RESOURCE_PROTO_IDX) {
+++		if (!res->hasproto)
+++			return NULL;
+++
+++		return uvdata[0];
+++	}
+++
+++	if (idx >= res->uvcount)
+++		return NULL;
+++
+++	return uvdata[idx + res->hasproto];
++ }
++ 
++ bool
++@@ -1382,11 +1439,24 @@ ucv_resource_value_set(uc_value_t *uv, size_t idx, uc_value_t *val)
++ 	uc_resource_ext_t *res = (uc_resource_ext_t *)uv;
++ 	uc_value_t **uvdata = ucv_resource_values(res);
++ 
++-	if (!uvdata || idx >= res->uvcount)
++-		return NULL;
+++	if (!uvdata)
+++		return false;
+++
+++	if (idx == UCV_RESOURCE_PROTO_IDX) {
+++		if (!res->hasproto)
+++			return false;
+++
+++		ucv_put(uvdata[0]);
+++		uvdata[0] = val;
+++
+++		return true;
+++	}
+++
+++	if (idx >= res->uvcount)
+++		return false;
++ 
++-	ucv_put(uvdata[idx]);
++-	uvdata[idx] = val;
+++	ucv_put(uvdata[idx + res->hasproto]);
+++	uvdata[idx + res->hasproto] = val;
++ 
++ 	return true;
++ }
++@@ -1464,6 +1534,9 @@ ucv_prototype_get(uc_value_t *uv)
++ 		return object->proto;
++ 
++ 	case UC_RESOURCE:
+++		if (ucv_resource_hasproto(uv))
+++			return ucv_resource_proto_get(uv);
+++
++ 		restype = ucv_resource_type(uv);
++ 
++ 		return restype ? restype->proto : NULL;
++@@ -1497,6 +1570,26 @@ ucv_prototype_set(uc_value_t *uv, uc_value_t *proto)
++ 
++ 		return true;
++ 
+++	case UC_RESOURCE:
+++		if (uv->ext_flag) {
+++			uc_resource_ext_t *res = (uc_resource_ext_t *)uv;
+++			uc_value_t **values;
+++
+++			if (!res->hasproto)
+++				return false;
+++
+++			values = ucv_resource_values(res);
+++
+++			if (!values)
+++				return false;
+++
+++			values[0] = proto;
+++
+++			return true;
+++		}
+++
+++		return false;
+++
++ 	default:
++ 		return false;
++ 	}
+diff --git a/package/utils/ucode/patches/003-ubus-store-per-call-request-proto-in-the-instance-proto-slot.patch b/package/utils/ucode/patches/003-ubus-store-per-call-request-proto-in-the-instance-proto-slot.patch
+new file mode 100644
+--- /dev/null
++++ b/package/utils/ucode/patches/003-ubus-store-per-call-request-proto-in-the-instance-proto-slot.patch
+@@ -0,0 +1,69 @@
++From fbdd169efd17130fec41d219a1d3456a9f653120 Mon Sep 17 00:00:00 2001
++From: Jo-Philipp Wich <jo@mein.io>
++Date: Thu, 10 Sep 2026 18:01:45 +0200
++Subject: [PATCH] ubus: store per-call request proto in the instance proto
++ slot
++
++The ubus request handler attached the per-call reqproto object (holding
++args/info) to the shared "ubus.request" resource-type prototype:
++
++    ucv_prototype_set(ucv_prototype_get(reqobj), reqproto)
++
++Because reqobj was created without an instance proto slot,
++ucv_prototype_get() returned the shared type prototype, which was then
++mutated to point at the per-call object. This leaked the per-call object
++(and everything it referenced) into the type prototype for the lifetime
++of the VM, and caused a use-after-free at teardown: uc_vm_free() releases
++the restype prototypes before the final GC, so the shared type prototype
++was freed while still pointing at the per-call object, which was then
++freed again as an unreachable value.
++
++Create the request resource with ucv_resource_create_with_proto() instead,
++which stores reqproto in the resource's per-instance proto slot and chains
++it to the type prototype, so property lookup on the request object still
++falls through to the shared request methods (reply(), error(), ...).
++
++Fixes: #437
++Signed-off-by: Jo-Philipp Wich <jo@mein.io>
++---
++ lib/ubus.c | 22 +++++++++++++++++-----
++ 1 file changed, 17 insertions(+), 5 deletions(-)
++
++--- a/lib/ubus.c
+++++ b/lib/ubus.c
++@@ -2444,8 +2444,23 @@ uc_ubus_handle_reply_common(struct ubus_context *ctx,
++ 	uc_value_t *reqobj, *res;
++ 	int rv;
++ 
++-	/* allocate deferred method call context */
++-	reqobj = ucv_resource_create_ex(vm, "ubus.request", (void **)&callctx, 1, sizeof(*callctx));
+++	/* allocate deferred method call context.
+++	 *
+++	 * reqproto is a per-call object, so it must be stored in the request
+++	 * resource's instance-specific prototype slot rather than being attached
+++	 * to the shared "ubus.request" type prototype. The latter would leak the
+++	 * per-call object (and everything it references) into the type prototype
+++	 * for the lifetime of the VM, and cause a use-after-free at teardown:
+++	 * uc_vm_free() releases the restype prototypes before the final GC, so
+++	 * the shared type prototype is freed while still pointing at the
+++	 * per-call object, which is then freed again as an unreachable value.
+++	 *
+++	 * ucv_resource_create_with_proto() takes ownership of reqproto and
+++	 * chains it to the type prototype, so property lookup on reqobj still
+++	 * falls through to the shared request methods.
+++	 */
+++	reqobj = ucv_resource_create_with_proto(vm, "ubus.request",
+++			(void **)&callctx, 1, sizeof(*callctx), reqproto);
++ 
++ 	if (!callctx)
++ 		return UBUS_STATUS_UNKNOWN_ERROR;
++@@ -2459,9 +2474,6 @@ uc_ubus_handle_reply_common(struct ubus_context *ctx,
++ 	/* fd is copied to deferred request. ensure it does not get closed early */
++ 	ubus_request_get_caller_fd(req);
++ 
++-	if (reqproto)
++-		ucv_prototype_set(ucv_prototype_get(reqobj), reqproto);
++-
++ 	/* push object context, handler and request object onto stack */
++ 	uc_vm_stack_push(vm, ucv_get(this));
++ 	uc_vm_stack_push(vm, ucv_get(func));
+diff --git a/package/utils/ucode/patches/004-ubus-drop-per-instance-proto-when-releasing-resources.patch b/package/utils/ucode/patches/004-ubus-drop-per-instance-proto-when-releasing-resources.patch
+new file mode 100644
+--- /dev/null
++++ b/package/utils/ucode/patches/004-ubus-drop-per-instance-proto-when-releasing-resources.patch
+@@ -0,0 +1,89 @@
++From 0aab97337e2130a269ac24593b3a91a8e0ac5eee Mon Sep 17 00:00:00 2001
++From: Jo-Philipp Wich <jo@mein.io>
++Date: Thu, 10 Sep 2026 18:01:53 +0200
++Subject: [PATCH] ubus: drop per-instance proto when releasing resources
++
++uc_ubus_put_res() clears a resource's stored value references to break
++resource <-> closure reference cycles deterministically. Now that ubus
++request resources carry a per-instance prototype (see the previous
++commit), also drop that slot so a released request resource does not
++retain its per-call proto.
++
++Rather than reading the resource's internal value count, sweep the value
++slots through the public setter up to UBUS_RES_MAX, the largest slot
++count across all ubus resource types; the setter ignores indexes beyond
++a resource's own count, so this is safe for every type. This keeps the
++function free of any internal struct access.
++
++Signed-off-by: Jo-Philipp Wich <jo@mein.io>
++---
++ lib/ubus.c | 51 ++++++++++++++++++++++++++++++++-------------------
++ 1 file changed, 32 insertions(+), 19 deletions(-)
++
++--- a/lib/ubus.c
+++++ b/lib/ubus.c
++@@ -669,25 +669,6 @@ uc_ubus_error(uc_vm_t *vm, size_t nargs)
++ 	return rv;
++ }
++ 
++-static void
++-uc_ubus_put_res(uc_value_t **rp)
++-{
++-	uc_value_t *res = *rp;
++-	uc_resource_ext_t *ext;
++-
++-	*rp = NULL;
++-
++-	if (!res)
++-		return;
++-
++-	ext = (uc_resource_ext_t *)res;
++-	for (size_t i = 0; i < ext->uvcount; i++)
++-		ucv_resource_value_set(res, i, NULL);
++-
++-	ucv_resource_persistent_set(res, false);
++-	ucv_put(res);
++-}
++-
++ enum {
++ 	CONN_RES_FD,
++ 	CONN_RES_CB,
++@@ -727,6 +708,38 @@ enum {
++ 	__SUB_RES_MAX,
++ };
++ 
+++/* Largest value slot count across all ubus resource types. Keep in sync
+++ * with the largest __*_RES_MAX above; used to sweep a resource's value
+++ * slots without needing to know its specific type. */
+++enum {
+++	UBUS_RES_MAX = __DEFER_RES_MAX
+++};
+++
+++static void
+++uc_ubus_put_res(uc_value_t **rp)
+++{
+++	uc_value_t *res = *rp;
+++	size_t i;
+++
+++	*rp = NULL;
+++
+++	if (!res)
+++		return;
+++
+++	/* drop the stored references (including a per-instance prototype, if
+++	 * present) to break resource <-> closure reference cycles
+++	 * deterministically, without waiting for a gc pass. The setter
+++	 * ignores indexes beyond the resource's own value count, so it is
+++	 * safe to sweep up to the largest ubus resource slot count. */
+++	for (i = 0; i < UBUS_RES_MAX; i++)
+++		ucv_resource_value_set(res, i, NULL);
+++
+++	ucv_resource_proto_set(res, NULL);
+++
+++	ucv_resource_persistent_set(res, false);
+++	ucv_put(res);
+++}
+++
++ static uc_value_t *
++ blob_to_ucv(uc_vm_t *vm, struct blob_attr *attr, bool table, const char **name);
++ 
+diff --git a/package/utils/ucode/patches/140-source-close-the-file-of-a-source-after-its-compilation.patch b/package/utils/ucode/patches/140-source-close-the-file-of-a-source-after-its-compilation.patch
+new file mode 100644
+--- /dev/null
++++ b/package/utils/ucode/patches/140-source-close-the-file-of-a-source-after-its-compilation.patch
+@@ -0,0 +1,430 @@
++From f473bdd4f95636583524a00a05665aae79e0d2db Mon Sep 17 00:00:00 2001
++From: Jo-Philipp Wich <jo@mein.io>
++Date: Tue, 8 Dec 2026 00:59:30 +0100
++Subject: [PATCH] source: close the file of a source after its compilation
++
++A source keeps its file open until the source is released, and a program
++holds its sources for as long as it lives. Each live program thus holds
++one open file per source file. Programs loaded at runtime by include(),
++render(), loadfile() or require() are only released by the garbage
++collector, so a loop of includes, or a large template render such as the
++fw4 ruleset, runs into the limit on open files before a collection runs.
++Processes that re-exec themselves, like rpcd on reload, additionally
++carry the files of the previous image along.
++
++After the compilation, the file only serves the text for error messages.
++Close it when the compilation of a program or of a statically imported
++module ends, and when the sources named by a precompiled program are
++loaded. Read the text for the error context again from the path of the
++source. The file can be gone or changed by then; the message then has no
++source context or shows the text of the current file. The file is opened
++again without blocking, so that a path replaced by a FIFO cannot stall
++an error report.
++
++include(), render() and static imports resolve to absolute paths. A
++source loaded by a relative path, e.g. by loadfile() or from the command
++line, is opened again relative to the current working directory; after a
++chdir() or chroot() its error context may be missing or show the text of
++another file. Buffer sources and files that cannot be positioned, like
++pipes, keep their file open as before. Mark source file handles
++close-on-exec as well.
++
++The layout of uc_source_t and the exported symbols are unchanged.
++
++This is a backport of the semantics of upstream commit 1dd1f88c
++("source: close the file of a source after its compilation"), which
++builds on a reworked source API.
++
++Ref: https://github.com/openwrt/openwrt/issues/24598
++Ref: https://github.com/openwrt/openwrt/issues/27149
++
++---
++ compiler.c                                    |  32 ++++-
++ include/ucode/source.h                        |   3 +
++ lib.c                                         |  19 ++-
++ program.c                                     |   3 +
++ source.c                                      |  71 +++++++++++
++ tests/custom/04_modules/17_source_file_closed | 111 ++++++++++++++++++
++ types.c                                       |   5 +-
++ 7 files changed, 237 insertions(+), 7 deletions(-)
++ create mode 100644 tests/custom/04_modules/17_source_file_closed
++
++diff --git a/compiler.c b/compiler.c
++index 1f468cac..1f634d90 100644
++--- a/compiler.c
+++++ b/compiler.c
++@@ -3573,7 +3573,7 @@ uc_compiler_compile_module_source(uc_compiler_t *compiler, const char *modname,
++ 	};
++ 
++ 	size_t i, load_idx = 0, n_imports = 0;
++-	bool loaded = false;
+++	bool loaded = false, res;
++ 	uc_value_t *import;
++ 	ssize_t slot;
++ 
++@@ -3600,17 +3600,32 @@ uc_compiler_compile_module_source(uc_compiler_t *compiler, const char *modname,
++ 	}
++ 
++ 	if (!loaded) {
+++		if (!uc_source_open(source)) {
+++			if (errp)
+++				xasprintf(errp, "Unable to open source file %s: %s\n",
+++					source->filename, strerror(errno));
+++
+++			return false;
+++		}
+++
++ 		/* We do not yet support linking precompiled modules at compile time,
++ 		   turn static import operation into dynamic load one. */
++-		if (uc_source_type_test(source) == UC_SOURCE_TYPE_PRECOMPILED)
+++		if (uc_source_type_test(source) == UC_SOURCE_TYPE_PRECOMPILED) {
+++			uc_source_close(source);
+++
++ 			return uc_compiler_compile_dynload(compiler, modname, imports);
+++		}
++ 
++ 		load_idx = uc_program_function_id(compiler->program,
++ 			uc_program_function_last(compiler->program)) + 1;
++ 
++ 		source->exports.offset = (size_t)-1;
++ 
++-		if (!uc_compile_from_source(&config, source, compiler->program, errp))
+++		res = uc_compile_from_source(&config, source, compiler->program, errp);
+++
+++		uc_source_close(source);
+++
+++		if (!res)
++ 			return false;
++ 
++ 		source->exports.offset = uc_compiler_get_exportnum(compiler) - source->exports.count;
++@@ -4141,6 +4156,14 @@ uc_compile(uc_parse_config_t *config, uc_source_t *source, char **errp)
++ 	if (!config)
++ 		config = &uc_default_parse_config;
++ 
+++	if (!uc_source_open(source)) {
+++		if (errp)
+++			xasprintf(errp, "Unable to open source file %s: %s\n",
+++				source->filename, strerror(errno));
+++
+++		return NULL;
+++	}
+++
++ 	switch (uc_source_type_test(source)) {
++ 	case UC_SOURCE_TYPE_PLAIN:
++ 		prog = uc_compile_from_source(config, source, NULL, errp);
++@@ -4157,5 +4180,8 @@ uc_compile(uc_parse_config_t *config, uc_source_t *source, char **errp)
++ 		break;
++ 	}
++ 
+++	/* the file is only read again for the context of an error message */
+++	uc_source_close(source);
+++
++ 	return prog;
++ }
++diff --git a/include/ucode/source.h b/include/ucode/source.h
++index 92011d8d..5a5cef00 100644
++--- a/include/ucode/source.h
+++++ b/include/ucode/source.h
++@@ -49,6 +49,9 @@ uc_source_put(uc_source_t *source) {
++ 
++ __hidden uc_source_type_t uc_source_type_test(uc_source_t *source);
++ 
+++__hidden bool uc_source_open(uc_source_t *source);
+++__hidden void uc_source_close(uc_source_t *source);
+++
++ __hidden void uc_source_line_next(uc_source_t *source);
++ __hidden void uc_source_line_update(uc_source_t *source, size_t off);
++ 
++diff --git a/lib.c b/lib.c
++index a3d11d8d..a3330cb6 100644
++--- a/lib.c
+++++ b/lib.c
++@@ -125,16 +125,26 @@ source_filename(uc_source_t *src, uint32_t line)
++ bool
++ uc_source_context_format(uc_stringbuf_t *buf, uc_source_t *src, size_t off, bool compact)
++ {
+++	bool truncated, reopened;
++ 	size_t len, rlen;
++-	bool truncated;
++ 	char line[256];
++ 	long srcpos;
++ 	int eline;
++ 
+++	/* the file of a compiled source is closed, read it again by its path */
+++	reopened = !src->fp;
+++
+++	if (!uc_source_open(src))
+++		return false;
+++
++ 	srcpos = ftell(src->fp);
++ 
++-	if (srcpos == -1)
+++	if (srcpos == -1) {
+++		if (reopened)
+++			uc_source_close(src);
+++
++ 		return false;
+++	}
++ 
++ 	fseek(src->fp, 0, SEEK_SET);
++ 
++@@ -163,7 +173,10 @@ uc_source_context_format(uc_stringbuf_t *buf, uc_source_t *src, size_t off, bool
++ 		eline += !truncated;
++ 	}
++ 
++-	fseek(src->fp, srcpos, SEEK_SET);
+++	if (reopened)
+++		uc_source_close(src);
+++	else
+++		fseek(src->fp, srcpos, SEEK_SET);
++ 
++ 	return true;
++ }
++diff --git a/program.c b/program.c
++index ec65d387..e5d34346 100644
++--- a/program.c
+++++ b/program.c
++@@ -701,6 +701,9 @@ read_sourceinfo(uc_source_t *input, uint32_t flags, char **errp, uc_program_t *p
++ 					fprintf(stderr, "Unable to open source file %s: %s\n", path, strerror(errno));
++ 					source = uc_source_new_buffer(path, xstrdup(""), 0);
++ 				}
+++
+++				/* only needed for the context of error messages */
+++				uc_source_close(source);
++ 			}
++ 
++ 			if (!read_vector(input->fp, &source->lineinfo, "sourceinfo lineinfo", errp)) {
++diff --git a/source.c b/source.c
++index e23c24da..0ad3f85f 100644
++--- a/source.c
+++++ b/source.c
++@@ -16,11 +16,30 @@
++ 
++ #include <string.h>
++ #include <errno.h>
+++#include <fcntl.h>
+++#include <unistd.h>
++ 
++ #include "ucode/source.h"
++ #include "ucode/platform.h"
++ 
++ 
+++/* A file source is only read while it is compiled; afterwards, its text is
+++ * merely needed to show the context of an error. To not hold one open file
+++ * per loaded source for the lifetime of a program, the file is closed after
+++ * the compilation and opened again by its path when its text is needed.
+++ *
+++ * include(), render() and static imports use absolute paths. A source loaded
+++ * by a relative path is opened again relative to the current working
+++ * directory, so after a chdir() its error context may be missing or wrong.
+++ *
+++ * Buffer sources and files that cannot be positioned, like pipes, keep their
+++ * file open as before. */
+++static bool
+++uc_source_reopenable(uc_source_t *source)
+++{
+++	return (!source->buffer && source->filename);
+++}
+++
++ uc_source_t *
++ uc_source_new_file(const char *path)
++ {
++@@ -30,6 +49,9 @@ uc_source_new_file(const char *path)
++ 	if (!fp)
++ 		return NULL;
++ 
+++	/* keep the handle out of exec()ed images */
+++	fcntl(fileno(fp), F_SETFD, FD_CLOEXEC);
+++
++ 	src = xalloc(ALIGN(sizeof(*src)) + strlen(path) + 1);
++ 
++ 	src->header.type = UC_SOURCE;
++@@ -46,6 +68,55 @@ uc_source_new_file(const char *path)
++ 	return src;
++ }
++ 
+++/* Make sure that the file of a source is open, opening it again by its path
+++ * if it was closed after its compilation. The file is opened non-blocking,
+++ * so that a path which has been replaced by a FIFO in the meantime does not
+++ * stall the caller. */
+++bool
+++uc_source_open(uc_source_t *source)
+++{
+++	int fd;
+++
+++	if (source->fp)
+++		return true;
+++
+++	if (!uc_source_reopenable(source)) {
+++		errno = EBADF;
+++
+++		return false;
+++	}
+++
+++	fd = open(source->filename, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+++
+++	if (fd == -1)
+++		return false;
+++
+++	source->fp = fdopen(fd, "rb");
+++
+++	if (!source->fp) {
+++		close(fd);
+++
+++		return false;
+++	}
+++
+++	return true;
+++}
+++
+++/* Close the file of a source that can be opened again by its path. */
+++void
+++uc_source_close(uc_source_t *source)
+++{
+++	if (!source || !source->fp || !uc_source_reopenable(source))
+++		return;
+++
+++	/* the content of a pipe cannot be read again */
+++	if (lseek(fileno(source->fp), 0, SEEK_CUR) == -1)
+++		return;
+++
+++	fclose(source->fp);
+++	source->fp = NULL;
+++}
+++
++ uc_source_t *
++ uc_source_new_buffer(const char *name, char *buf, size_t len)
++ {
++diff --git a/tests/custom/04_modules/17_source_file_closed b/tests/custom/04_modules/17_source_file_closed
++new file mode 100644
++index 00000000..de6e361f
++--- /dev/null
+++++ b/tests/custom/04_modules/17_source_file_closed
++@@ -0,0 +1,111 @@
+++A source holds its file open only while it is compiled. A live program
+++thus holds no open file, also not for the modules that it imports. The text
+++for an error message is read again from the path of the source. If that file
+++is gone, the message has no source context. A source loaded by a relative
+++path is read again relative to the current working directory, so its text
+++is not found after the working directory changed.
+++
+++-- Testcase --
+++import * as fs from 'fs';
+++
+++function open_files() {
+++	return length(fs.lsdir("/proc/self/fd"));
+++}
+++
+++function raise(label, fn, text) {
+++	try {
+++		fn();
+++	}
+++	catch (e) {
+++		print(label, ": ", e.message, ", line ", e.stacktrace[0].line,
+++		      index(e.stacktrace[0].context, text) < 0 ? ", no source text\n" : ", with source text\n");
+++	}
+++}
+++
+++fs.mkdir("files");
+++
+++const dir = fs.getcwd() + "/files";
+++let fds = open_files();
+++let held = [];
+++
+++for (let i = 0; i < 100; i++) {
+++	fs.writefile(`${dir}/mod${i}.uc`, "export const value = 1;\n");
+++	fs.writefile(`${dir}/root${i}.uc`, `import { value } from './mod${i}.uc';\nreturn value;\n`);
+++	push(held, loadfile(`${dir}/root${i}.uc`));
+++}
+++
+++print("open files for 100 live programs: ", open_files() - fds, "\n");
+++
+++const code = "let o = {};\n\nreturn {\n\tstore: () => null.x = 1,\n\tcall: () => o.missing()\n};\n";
+++
+++fs.writefile(`${dir}/fail.uc`, code);
+++
+++let fail = loadfile(`${dir}/fail.uc`)();
+++
+++raise("store", fail.store, "null.x = 1");
+++raise("call", fail.call, "o.missing()");
+++
+++fs.chdir(dir);
+++raise("store, other directory", fail.store, "null.x = 1");
+++fs.chdir("..");
+++
+++fs.unlink(`${dir}/fail.uc`);
+++
+++raise("store, file removed", fail.store, "null.x = 1");
+++raise("call, file removed", fail.call, "o.missing()");
+++
+++fs.writefile(`${dir}/broken.uc`, "let x = 1;\nlet = 2;\n");
+++
+++try {
+++	loadfile(`${dir}/broken.uc`);
+++}
+++catch (e) {
+++	print(replace(e.message, dir, "files"));
+++}
+++
+++print("open files after absolute loads: ", open_files() - fds, "\n");
+++
+++fs.writefile("files/relative.uc", code);
+++
+++let rel = loadfile("files/relative.uc")();
+++
+++print("open files for a relative load: ", open_files() - fds, "\n");
+++
+++raise("relative", rel.store, "null.x = 1");
+++
+++fs.chdir(dir);
+++raise("relative, other directory", rel.store, "null.x = 1");
+++fs.chdir("..");
+++
+++print("open files at the end: ", open_files() - fds, "\n");
+++
+++for (let f in fs.lsdir("files"))
+++	fs.unlink(`files/${f}`);
+++
+++fs.rmdir("files");
+++-- End --
+++
+++-- Args --
+++-R
+++-- End --
+++
+++-- Expect stdout --
+++open files for 100 live programs: 0
+++store: attempt to set property on null value, line 4, with source text
+++call: left-hand side is not a function, line 5, with source text
+++store, other directory: attempt to set property on null value, line 4, with source text
+++store, file removed: attempt to set property on null value, line 4, no source text
+++call, file removed: left-hand side is not a function, line 5, no source text
+++Unable to compile source file 'files/broken.uc':
+++
+++  | Syntax error: Expecting variable name
+++  | In line 2, byte 5:
+++  |
+++  |  `let = 2;`
+++  |       ^-- Near here
+++open files after absolute loads: 0
+++open files for a relative load: 0
+++relative: attempt to set property on null value, line 4, with source text
+++relative, other directory: attempt to set property on null value, line 4, no source text
+++open files at the end: 0
+++-- End --
++diff --git a/types.c b/types.c
++index cdc39b88..b801d781 100644
++--- a/types.c
+++++ b/types.c
++@@ -370,7 +370,10 @@ ucv_free(uc_value_t *uv, bool retain)
++ 
++ 		uc_vector_clear(&source->lineinfo);
++ 		uc_vector_clear(&source->exports);
++-		fclose(source->fp);
+++
+++		if (source->fp)
+++			fclose(source->fp);
+++
++ 		free(source->buffer);
++ 		break;
++ 	}

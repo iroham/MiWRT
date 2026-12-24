@@ -1,0 +1,344 @@
+wifi-scripts, iw, iwinfo, wireless-regdb: fixes and updates
+
+As in OpenWrt's main branch.
+
+diff --git a/package/firmware/wireless-regdb/Makefile b/package/firmware/wireless-regdb/Makefile
+--- a/package/firmware/wireless-regdb/Makefile
++++ b/package/firmware/wireless-regdb/Makefile
+@@ -1,14 +1,14 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=wireless-regdb
+-PKG_VERSION:=2026.05.30
++PKG_VERSION:=2026.09.03
+ PKG_RELEASE:=1
+ PKG_LICENSE:=ISC
+ PKG_LICENSE_FILES:=LICENSE
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz
+ PKG_SOURCE_URL:=@KERNEL/software/network/wireless-regdb/
+-PKG_HASH:=8a27bfc081bafed8c24dd70fab0d96f098e5a0bfcd08d3da672595f225ab8993
++PKG_HASH:=b22e0901227b820cd1c280abe681a15b773a5103a5e10dc442e94ebb34cbf58d
+ 
+ PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
+ 
+diff --git a/package/network/config/wifi-scripts/Makefile b/package/network/config/wifi-scripts/Makefile
+--- a/package/network/config/wifi-scripts/Makefile
++++ b/package/network/config/wifi-scripts/Makefile
+@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=wifi-scripts
+ PKG_VERSION:=1.0
+-PKG_RELEASE:=2
++PKG_RELEASE:=7
+ PKG_LICENSE:=GPL-2.0
+ 
+ PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
+diff --git a/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc b/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
+--- a/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
++++ b/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
+@@ -408,10 +408,10 @@ function iface_roaming(config) {
+ 
+ 	if (!config.ft_psk_generate_local) {
+ 		if (!config.r0kh || !config.r1kh) {
+-			if (!config.auth_secret && !config.key)
++			if (!config.auth_server_shared_secret && !config.key)
+ 				netifd.setup_failed('FT_KEY_CANT_BE_DERIVED');
+ 
+-			let ft_key = md5(`${config.mobility_domain}/${config.auth_secret ?? config.key}`);
++			let ft_key = md5(`${config.mobility_domain}/${config.auth_server_shared_secret ?? config.key}`);
+ 
+ 			set_default(config, 'r0kh', [ 'ff:ff:ff:ff:ff:ff,*,' + ft_key ]);
+ 			set_default(config, 'r1kh', [ '00:00:00:00:00:00,00:00:00:00:00:00,' + ft_key ]);
+diff --git a/package/network/config/wifi-scripts/files/lib/netifd/wireless-device.uc b/package/network/config/wifi-scripts/files/lib/netifd/wireless-device.uc
+--- a/package/network/config/wifi-scripts/files/lib/netifd/wireless-device.uc
++++ b/package/network/config/wifi-scripts/files/lib/netifd/wireless-device.uc
+@@ -63,7 +63,7 @@ function handle_link(dev, data, up)
+ 	if (ap && config.multicast_to_unicast != null)
+ 		dev_data.multicast_to_unicast = config.multicast_to_unicast ? 1 : 0;
+ 
+-	if (data.type == "vif" && config.mode == "ap") {
++	if (data.type == "vif" && ap) {
+ 		dev_data.wireless_proxyarp = !!config.proxy_arp;
+ 		dev_data.wireless_isolate = !!config.isolate;
+ 	}
+@@ -392,7 +392,6 @@ function update(data)
+ 
+ 	wdev_reset(this);
+ 	this.config_change = true;
+-	this.check();
+ }
+ 
+ function start()
+@@ -667,6 +666,7 @@ export function new(data, script, driver)
+ 		ifindex_cache: {},
+ 
+ 		autostart: true,
++		config_change: true,
+ 		state: "down",
+ 	};
+ 	wdev_update_disabled_vifs(wdev);
+diff --git a/package/network/config/wifi-scripts/files/lib/netifd/wireless.uc b/package/network/config/wifi-scripts/files/lib/netifd/wireless.uc
+--- a/package/network/config/wifi-scripts/files/lib/netifd/wireless.uc
++++ b/package/network/config/wifi-scripts/files/lib/netifd/wireless.uc
+@@ -17,6 +17,10 @@ let wireless = netifd.wireless = {
+ 	path: realpath(netifd.main_path + "/wireless"),
+ };
+ 
++// netifd runs config_init before it adds the interfaces of the reload: set
++// up no radio until config_start, which it calls after interface_start_pending()
++let config_pending;
++
+ function wpad_update_mlo(service, mode)
+ {
+ 	let config = {};
+@@ -112,6 +116,8 @@ function update_config(new_devices, mlo_vifs)
+ 
+ function config_init(uci)
+ {
++	config_pending = true;
++
+ 	let config = uci.get_all("wireless");
+ 
+ 	let handlers = {};
+@@ -355,14 +361,22 @@ function config_init(uci)
+ 
+ function config_start()
+ {
+-	for (let name, dev in wireless.devices)
+-		if (dev.autostart)
+-			dev.start();
++	config_pending = false;
+ 
++	for (let name, dev in wireless.devices) {
++		if (!dev.autostart)
++			continue;
++
++		dev.start();
++		dev.check();
++	}
+ }
+ 
+ function check_interfaces()
+ {
++	if (config_pending)
++		return;
++
+ 	for (let name, dev in wireless.devices)
+ 		if (dev.autostart)
+ 			dev.check();
+@@ -502,6 +516,7 @@ const ubus_obj = {
+ 
+ 			return wdev_call(req, (dev) => {
+ 				dev.update();
++				dev.check();
+ 				return 0;
+ 			});
+ 		}
+diff --git a/package/network/utils/iw/Makefile b/package/network/utils/iw/Makefile
+--- a/package/network/utils/iw/Makefile
++++ b/package/network/utils/iw/Makefile
+@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=iw
+ PKG_VERSION:=6.17
+-PKG_RELEASE:=1
++PKG_RELEASE:=3
+  
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz
+ PKG_SOURCE_URL:=@KERNEL/software/network/iw
+diff --git a/package/network/utils/iw/patches/100-iw-util-fix-the-EHT-PHY-capabilities-buffer-size.patch b/package/network/utils/iw/patches/100-iw-util-fix-the-EHT-PHY-capabilities-buffer-size.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/utils/iw/patches/100-iw-util-fix-the-EHT-PHY-capabilities-buffer-size.patch
+@@ -0,0 +1,32 @@
++From bd9f51c8ed72c7ef4586ee35783f15af3bea06d8 Mon Sep 17 00:00:00 2001
++From: Josef Schlehofer <pepe.schlehofer@gmail.com>
++Date: Tue, 24 Nov 2026 17:27:17 +0100
++Subject: [PATCH] iw: util: fix the EHT PHY capabilities buffer size
++
++print_eht_info() stores the EHT PHY capabilities in an 8-byte
++buffer, but the kernel provides 9 bytes. __print_eht_capa()
++prints all 9 bytes and accesses two bits of the ninth byte
++through phy_cap[2]. Both accesses go past the end of the
++buffer, and the ninth byte is lost when copying the attribute.
++
++Increase the buffer size to accommodate all 9 bytes.
++
++Fixes: 4c859917316b ("iw: util: update and clean up eht capa printing")
++Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
++Link: https://patch.msgid.link/20261124211430.93249-1-pepe.schlehofer@gmail.com
++Signed-off-by: Johannes Berg <johannes.berg@intel.com>
++---
++ util.c | 2 +-
++ 1 file changed, 1 insertion(+), 1 deletion(-)
++
++--- a/util.c
+++++ b/util.c
++@@ -1718,7 +1718,7 @@ void print_eht_info(struct nlattr *nl_if
++ {
++ 	struct nlattr *tb[NL80211_BAND_IFTYPE_ATTR_MAX + 1];
++ 	__u8 mac_cap[2] = { 0 };
++-	__u32 phy_cap[2] = { 0 };
+++	__u32 phy_cap[3] = { 0 };
++ 	__u8 mcs_set[13] = { 0 };
++ 	__u8 ppet[31] = { 0 };
++ 	__u16 he_phy_cap[6] = { 0 };
+diff --git a/package/network/utils/iw/patches/101-iw-scan-fix-crash-and-over-reads-when-printing-EHT-capabilities.patch b/package/network/utils/iw/patches/101-iw-scan-fix-crash-and-over-reads-when-printing-EHT-capabilities.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/utils/iw/patches/101-iw-scan-fix-crash-and-over-reads-when-printing-EHT-capabilities.patch
+@@ -0,0 +1,82 @@
++From 974751d4fd466b91892826908866050baa62dc3c Mon Sep 17 00:00:00 2001
++From: Josef Schlehofer <pepe.schlehofer@gmail.com>
++Date: Wed, 25 Nov 2026 10:19:04 +0100
++Subject: [PATCH] iw: scan: fix crash and over-reads when printing EHT
++ capabilities
++
++print_eht_capability() takes the HE PHY capabilities from the HE
++Capabilities element of the same scan result. Without one, he_cap is
++NULL and iw crashes. The MCS fields are read straight from the element,
++so a short EHT element is read past its end.
++
++Copy the fields into zeroed buffers, as print_eht_info() does, and
++treat missing HE capabilities as zero.
++
++init_context() also reads the extension ID of an empty extension
++element and keeps an HE element of any length. Skip empty extension
++elements and keep only an HE element long enough to be printed.
++
++Fixes: a6ad3f11ead1 ("iw: scan: add eht capability parsing")
++Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
++Link: https://patch.msgid.link/20261125124731.97143-1-pepe.schlehofer@gmail.com
++Signed-off-by: Johannes Berg <johannes.berg@intel.com>
++---
++ scan.c |  5 ++++-
++ util.c | 24 +++++++++++++-----------
++ 2 files changed, 17 insertions(+), 12 deletions(-)
++
++--- a/scan.c
+++++ b/scan.c
++@@ -2505,9 +2505,12 @@ static void init_context(struct ie_conte
++ 			ctx->is_vht_cap = true;
++ 			break;
++ 		case EID_EXTENSION:
+++			if (pos[1] < 1)
+++				break;
++ 			switch (pos[2]) {
++ 			case EID_EXT_HE_CAPABILITY:
++-				ctx->he_cap = pos + 3;
+++				if (pos[1] - 1 >= ext_printers[EID_EXT_HE_CAPABILITY].minlen)
+++					ctx->he_cap = pos + 3;
++ 				break;
++ 			}
++ 			break;
++--- a/util.c
+++++ b/util.c
++@@ -1794,23 +1794,25 @@ void print_eht_info(struct nlattr *nl_if
++ void print_eht_capability(const uint8_t *ie, int len, const uint8_t *he_cap,
++ 			  bool from_ap)
++ {
++-	const void *mac_cap, *phy_cap, *mcs_set, *he_phy_cap;
+++	__u8 mac_cap[2] = { 0 };
+++	__u32 phy_cap[3] = { 0 };
+++	__u8 mcs_set[19] = { 0 };	/* up to 30 bytes minus the 11 fixed ones */
+++	__u16 he_phy_cap[6] = { 0 };
++ 	int mcs_len;
++-	int i = 0;
++ 
++-	mac_cap = &ie[i];
++-	i += 2;
+++	memcpy(mac_cap, ie, sizeof(mac_cap));
+++	memcpy(phy_cap, &ie[2], 9);
++ 
++-	phy_cap = &ie[i];
++-	i += 9;
+++	mcs_len = len - 11;
+++	if (mcs_len > (int)sizeof(mcs_set))
+++		mcs_len = sizeof(mcs_set);
+++	memcpy(mcs_set, &ie[11], mcs_len);
++ 
++-	mcs_set = &ie[i];
++-	mcs_len = len - i;
++-
++-	he_phy_cap = &he_cap[6];
+++	if (he_cap)
+++		memcpy(&((__u8 *)he_phy_cap)[1], &he_cap[6], 11);
++ 
++ 	__print_eht_capa(NL80211_BAND_6GHZ, mac_cap, phy_cap, mcs_set, mcs_len,
++-			 NULL, 0, he_phy_cap - 1, from_ap, false);
+++			 NULL, 0, he_phy_cap, from_ap, false);
++ }
++ 
++ void print_he_capability(const uint8_t *ie, int len)
+diff --git a/package/network/utils/iw/patches/200-reduce_size.patch b/package/network/utils/iw/patches/200-reduce_size.patch
+--- a/package/network/utils/iw/patches/200-reduce_size.patch
++++ b/package/network/utils/iw/patches/200-reduce_size.patch
+@@ -222,7 +222,7 @@
+  	if (len >= 4 && memcmp(data, wfa_oui, 3) == 0) {
+  		if (data[3] < ARRAY_SIZE(wfa_printers) &&
+  		    wfa_printers[data[3]].name &&
+-@@ -2586,6 +2597,7 @@ static void print_capa_non_dmg(__u16 cap
++@@ -2589,6 +2600,7 @@ static void print_capa_non_dmg(__u16 cap
+  		printf(" ESS");
+  	if (capa & WLAN_CAPABILITY_IBSS)
+  		printf(" IBSS");
+@@ -230,7 +230,7 @@
+  	if (capa & WLAN_CAPABILITY_CF_POLLABLE)
+  		printf(" CfPollable");
+  	if (capa & WLAN_CAPABILITY_CF_POLL_REQUEST)
+-@@ -2614,6 +2626,7 @@ static void print_capa_non_dmg(__u16 cap
++@@ -2617,6 +2629,7 @@ static void print_capa_non_dmg(__u16 cap
+  		printf(" DelayedBACK");
+  	if (capa & WLAN_CAPABILITY_IMM_BACK)
+  		printf(" ImmediateBACK");
+@@ -238,7 +238,7 @@
+  }
+  
+  static int print_bss_handler(struct nl_msg *msg, void *arg)
+-@@ -2704,8 +2717,10 @@ static int print_bss_handler(struct nl_m
++@@ -2707,8 +2720,10 @@ static int print_bss_handler(struct nl_m
+  		else
+  			printf("\tfreq: %d\n", freq);
+  
+@@ -249,7 +249,7 @@
+  	}
+  	if (bss[NL80211_BSS_BEACON_INTERVAL])
+  		printf("\tbeacon interval: %d TUs\n",
+-@@ -2899,6 +2914,7 @@ static int handle_stop_sched_scan(struct
++@@ -2902,6 +2917,7 @@ static int handle_stop_sched_scan(struct
+  	return 0;
+  }
+  
+@@ -257,7 +257,7 @@
+  COMMAND(scan, sched_start,
+  	SCHED_SCAN_OPTIONS,
+  	NL80211_CMD_START_SCHED_SCAN, 0, CIB_NETDEV, handle_start_sched_scan,
+-@@ -2909,3 +2925,4 @@ COMMAND(scan, sched_start,
++@@ -2912,3 +2928,4 @@ COMMAND(scan, sched_start,
+  COMMAND(scan, sched_stop, "",
+  	NL80211_CMD_STOP_SCHED_SCAN, 0, CIB_NETDEV, handle_stop_sched_scan,
+  	"Stop an ongoing scheduled scan.");
+diff --git a/package/network/utils/iwinfo/Makefile b/package/network/utils/iwinfo/Makefile
+--- a/package/network/utils/iwinfo/Makefile
++++ b/package/network/utils/iwinfo/Makefile
+@@ -7,14 +7,14 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=libiwinfo
+-PKG_RELEASE:=2
++PKG_RELEASE:=1
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL=$(PROJECT_GIT)/project/iwinfo.git
+-PKG_SOURCE_DATE:=2026-05-26
+-PKG_SOURCE_VERSION:=66bdd1a071895d91babc9b9228bb84626bbce226
+-PKG_MIRROR_HASH:=e58dab2e33c52b0c217134e81b3ba5376b7a3b57dc1885edf62826573d9f6292
+-PKG_MAINTAINER:=Jo-Philipp Wich <jo@mein.io>
++PKG_SOURCE_DATE:=2026-12-16
++PKG_SOURCE_VERSION:=fddb86425d7ac61b7366a43236647ab7756768cc
++PKG_MIRROR_HASH:=9ceaf9c84fe8fe7baae2ec0e751f9d6bc94e0f3520faae80e2ade1da13bceae9
++PKG_MAINTAINER:=
+ PKG_LICENSE:=GPL-2.0
+ 
+ PKG_BUILD_FLAGS:=no-lto

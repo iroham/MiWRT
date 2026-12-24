@@ -1,0 +1,787 @@
+hostapd: security and stability fixes
+
+The RADIUS Message-Authenticator check, use after free and reference count
+fixes of the ubus code, endless waits, restarts that failed; associations are
+pruned only after authorization.
+
+diff --git a/package/network/services/hostapd/Makefile b/package/network/services/hostapd/Makefile
+--- a/package/network/services/hostapd/Makefile
++++ b/package/network/services/hostapd/Makefile
+@@ -5,7 +5,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=hostapd
+-PKG_RELEASE:=3
++PKG_RELEASE:=8
+ 
+ PKG_SOURCE_URL:=https://w1.fi/hostap.git
+ PKG_SOURCE_PROTO:=git
+diff --git a/package/network/services/hostapd/files/hostapd.uc b/package/network/services/hostapd/files/hostapd.uc
+--- a/package/network/services/hostapd/files/hostapd.uc
++++ b/package/network/services/hostapd/files/hostapd.uc
+@@ -781,7 +781,10 @@ function iface_reload_config(name, phydev, config, old_config)
+ 		break;
+ 	}
+ 
+-	if (is_equal(old_config.bss, config.bss))
++	// A configuration whose restart failed has no interface. Only a
++	// running or pending one is up to date.
++	if (is_equal(old_config.bss, config.bss) &&
++	    (hostapd.interfaces[name] || hostapd.data.pending_config[name]))
+ 		return true;
+ 
+ 	if (hostapd.data.pending_config[name])
+diff --git a/package/network/services/hostapd/patches/043-RADIUS-Fix-Message-Authenticator-attribute-validatio.patch b/package/network/services/hostapd/patches/043-RADIUS-Fix-Message-Authenticator-attribute-validatio.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/hostapd/patches/043-RADIUS-Fix-Message-Authenticator-attribute-validatio.patch
+@@ -0,0 +1,48 @@
++From aa02cfa569477f67f3915c8b9a83d1a7ca93693d Mon Sep 17 00:00:00 2001
++From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
++Date: Fri, 14 Aug 2026 11:20:34 +0300
++Subject: RADIUS: Fix Message-Authenticator attribute validation
++
++The length of the Message-Authenticator attribute was not verified to be
++sufficiently long to contain the HMAC-MD5 value before checking that
++value when checking it from received RADIUS messages. This could result
++in reading and writing 16 bytes beyond the end of the message buffer
++when processing a specifically constructed malformed message. The
++written part is a temporary zeroing followed by restoring the original
++contents and the main potential impact from this would be process
++termination.
++
++Discovered and reported by BreachX Zero Day Labs, using Typhon AI Mil
++v2. Contributing Researcher: Vivek Parikh.
++
++Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
++---
++ src/radius/radius.c | 10 ++++++++++
++ 1 file changed, 10 insertions(+)
++
++--- a/src/radius/radius.c
+++++ b/src/radius/radius.c
++@@ -695,6 +695,11 @@ int radius_msg_verify_das_req(struct rad
++ 		return 0;
++ 	}
++ 
+++	if (attr->length != sizeof(*attr) + MD5_MAC_LEN) {
+++		wpa_printf(MSG_WARNING, "Invalid Message-Authenticator length");
+++		return 1;
+++	}
+++
++ 	os_memcpy(orig, attr + 1, MD5_MAC_LEN);
++ 	os_memset(attr + 1, 0, MD5_MAC_LEN);
++ 	os_memcpy(orig_authenticator, msg->hdr->authenticator,
++@@ -993,6 +998,11 @@ int radius_msg_verify_msg_auth(struct ra
++ 		return 1;
++ 	}
++ 
+++	if (attr->length != sizeof(*attr) + MD5_MAC_LEN) {
+++		wpa_printf(MSG_INFO, "Invalid Message-Authenticator length");
+++		return 1;
+++	}
+++
++ 	os_memcpy(orig, attr + 1, MD5_MAC_LEN);
++ 	os_memset(attr + 1, 0, MD5_MAC_LEN);
++ 	if (req_auth) {
+diff --git a/package/network/services/hostapd/patches/050-Fix-OpenWrt-13156.patch b/package/network/services/hostapd/patches/050-Fix-OpenWrt-13156.patch
+deleted file mode 100644
+--- a/package/network/services/hostapd/patches/050-Fix-OpenWrt-13156.patch
++++ /dev/null
+@@ -1,63 +0,0 @@
+-From 26cd9bafc1d25e602952ee86cd2a5b8c3a995490 Mon Sep 17 00:00:00 2001
+-From: Stijn Tintel <stijn@linux-ipv6.be>
+-Date: Fri, 28 Jul 2023 16:27:47 +0300
+-Subject: [PATCH] Revert "Do prune_association only after the STA is
+- authorized"
+-
+-Commit e978072baaca ("Do prune_association only after the STA is
+-authorized") causes issues when an STA roams from one interface to
+-another interface on the same PHY. The mt7915 driver is not able to
+-handle this properly. While the commits fixes a DoS, there are other
+-devices and drivers with the same limitation, so revert to the orginal
+-behavior for now, until we have a better solution in place.
+-
+-Ref: https://github.com/openwrt/openwrt/issues/13156
+-Signed-off-by: Stijn Tintel <stijn@linux-ipv6.be>
+----
+- src/ap/hostapd.c  | 14 +++++++++++---
+- src/ap/sta_info.c |  3 ---
+- 2 files changed, 11 insertions(+), 6 deletions(-)
+-
+---- a/src/ap/hostapd.c
+-+++ b/src/ap/hostapd.c
+-@@ -4173,6 +4173,8 @@ int hostapd_remove_iface(struct hapd_int
+- void hostapd_new_assoc_sta(struct hostapd_data *hapd, struct sta_info *sta,
+- 			   int reassoc)
+- {
+-+	int mld_assoc_link_id = -1;
+-+
+- 	if (hapd->tkip_countermeasures) {
+- 		hostapd_drv_sta_deauth(hapd, sta->addr,
+- 				       WLAN_REASON_MICHAEL_MIC_FAILURE);
+-@@ -4180,10 +4182,16 @@ void hostapd_new_assoc_sta(struct hostap
+- 	}
+- 
+- #ifdef CONFIG_IEEE80211BE
+--	if (ap_sta_is_mld(hapd, sta) &&
+--	    sta->mld_assoc_link_id != hapd->mld_link_id)
+--		return;
+-+	if (ap_sta_is_mld(hapd, sta)) {
+-+		if (sta->mld_assoc_link_id == hapd->mld_link_id) {
+-+			mld_assoc_link_id = sta->mld_assoc_link_id;
+-+		} else {
+-+			return;
+-+		}
+-+	}
+- #endif /* CONFIG_IEEE80211BE */
+-+        if (mld_assoc_link_id != -2)
+-+		hostapd_prune_associations(hapd, sta->addr, mld_assoc_link_id);
+- 
+- 	ap_sta_clear_disconnect_timeouts(hapd, sta);
+- 	ap_sta_clear_assoc_timeout(hapd, sta);
+---- a/src/ap/sta_info.c
+-+++ b/src/ap/sta_info.c
+-@@ -1757,9 +1757,6 @@ bool ap_sta_set_authorized_flag(struct h
+- 				mld_assoc_link_id = -2;
+- 		}
+- #endif /* CONFIG_IEEE80211BE */
+--		if (mld_assoc_link_id != -2)
+--			hostapd_prune_associations(hapd, sta->addr,
+--						   mld_assoc_link_id);
+- 		sta->flags |= WLAN_STA_AUTHORIZED;
+- 	} else {
+- 		sta->flags &= ~WLAN_STA_AUTHORIZED;
+diff --git a/package/network/services/hostapd/patches/820-AP-Drop-a-Re-Association-Request-frame-while-a-respo.patch b/package/network/services/hostapd/patches/820-AP-Drop-a-Re-Association-Request-frame-while-a-respo.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/hostapd/patches/820-AP-Drop-a-Re-Association-Request-frame-while-a-respo.patch
+@@ -0,0 +1,140 @@
++From: Felix Fietkau <nbd@nbd.name>
++Date: Wed, 21 Oct 2026 19:30:00 +0200
++Subject: [PATCH] AP: Drop a (Re)Association Request frame while a response
++ is pending
++
++handle_assoc() drops a repeated (Re)Association Request frame only when
++the frame has the Retry bit set and the same sequence number. mac80211
++sends the next try of the request as a new frame 100 ms after the
++earlier try was acknowledged. If the AP needs longer to answer, hostapd
++reads the new request right after it queued the response to the
++earlier one, before the TX status of that response.
++
++For a non-AP MLD, ieee80211_ml_process_link() then finds the link
++station of the first request, rejects the partner link and releases
++its group key reference. add_associated_sta() removes the station from
++the driver and adds it again with the association link only. The
++non-AP MLD uses the first response, which accepted all links, so the
++two ends disagree on the links: the station misses the GTK of the
++partner link in message 3 of the 4-way handshake, or it is
++deauthenticated when it transmits on that link.
++
++Drop a new (Re)Association Request frame from a station while a
++successful (Re)Association Response frame to it waits for its TX
++status. mac80211 does not tie a response to one try of the request, so
++the response already sent answers the new request too. Limit the wait
++to one second in case the TX status is never reported. A response with a
++failure status commits no state, so a request after it is processed as
++before. This is similar to the handling of a pending FILS HLP request
++in commit 17adac9ef9f7 ("FILS: Do not process FILS HLP request again
++while previous one is pending").
++
++An Authentication frame with transaction sequence number 1 ends the
++wait. The station then starts over, so the response that waits for its
++TX status does not answer its next request, and a lost or late TX
++status does not delay that request. PASN is the exception: it does not
++start the association over.
++
++Fixes: 5f5db9366cde ("AP: MLO: Process Multi-Link element from (Re)Association Request frame")
++Signed-off-by: Felix Fietkau <nbd@nbd.name>
++---
++--- a/src/ap/ieee802_11.c
+++++ b/src/ap/ieee802_11.c
++@@ -4257,6 +4257,37 @@ static const u8 * auth_peer_link_addr(st
++ #endif /* CONFIG_IEEE80211BE */
++ 
++ 
+++/* Bounds the wait for a TX status that the driver never reports */
+++#define ASSOC_RESP_PENDING_MAX_SEC 1
+++
+++static void assoc_resp_pending_set(struct sta_info *sta, u16 status,
+++				   u16 reply_res)
+++{
+++	if (status == WLAN_STATUS_SUCCESS && reply_res == WLAN_STATUS_SUCCESS)
+++		os_get_reltime(&sta->assoc_resp_pending_since);
+++}
+++
+++
+++static void assoc_resp_pending_clear(struct sta_info *sta)
+++{
+++	os_memset(&sta->assoc_resp_pending_since, 0,
+++		  sizeof(sta->assoc_resp_pending_since));
+++}
+++
+++
+++static bool assoc_resp_pending(struct sta_info *sta)
+++{
+++	struct os_reltime now;
+++
+++	if (!os_reltime_initialized(&sta->assoc_resp_pending_since))
+++		return false;
+++
+++	os_get_reltime(&now);
+++	return !os_reltime_expired(&now, &sta->assoc_resp_pending_since,
+++				   ASSOC_RESP_PENDING_MAX_SEC);
+++}
+++
+++
++ static void handle_auth(struct hostapd_data *hapd,
++ 			const struct ieee80211_mgmt *mgmt, size_t len,
++ 			int rssi, int from_queue)
++@@ -4651,6 +4682,9 @@ static void handle_auth(struct hostapd_d
++ 
++ 	sta->last_seq_ctrl = seq_ctrl;
++ 	sta->last_subtype = WLAN_FC_STYPE_AUTH;
+++	/* PASN does not start the association over */
+++	if (auth_transaction == 1 && auth_alg != WLAN_AUTH_PASN)
+++		assoc_resp_pending_clear(sta);
++ #ifdef CONFIG_MBO
++ 	sta->auth_rssi = rssi;
++ #endif /* CONFIG_MBO */
++@@ -7348,6 +7382,7 @@ void fils_hlp_finish_assoc(struct hostap
++ 				    sta->fils_pending_assoc_is_reassoc,
++ 				    sta->fils_pending_assoc_req,
++ 				    sta->fils_pending_assoc_req_len, 0, 0);
+++	assoc_resp_pending_set(sta, WLAN_STATUS_SUCCESS, reply_res);
++ 	os_free(sta->fils_pending_assoc_req);
++ 	sta->fils_pending_assoc_req = NULL;
++ 	sta->fils_pending_assoc_req_len = 0;
++@@ -7621,6 +7656,13 @@ static void handle_assoc(struct hostapd_
++ 			       seq_ctrl);
++ 		return;
++ 	}
+++	if (assoc_resp_pending(sta)) {
+++		hostapd_logger(hapd, sta->addr, HOSTAPD_MODULE_IEEE80211,
+++			       HOSTAPD_LEVEL_DEBUG,
+++			       "Drop association frame seq_ctrl=0x%x while the previous response waits for TX status",
+++			       seq_ctrl);
+++		return;
+++	}
++ 	sta->last_seq_ctrl = seq_ctrl;
++ 	sta->last_subtype = reassoc ? WLAN_FC_STYPE_REASSOC_REQ :
++ 		WLAN_FC_STYPE_ASSOC_REQ;
++@@ -7930,6 +7972,8 @@ static void handle_assoc(struct hostapd_
++ 					    NULL : sta,
++ 					    mgmt->sa, resp, reassoc,
++ 					    pos, left, rssi, omit_rsnxe);
+++	if (sta)
+++		assoc_resp_pending_set(sta, resp, reply_res);
++ 
++ 	if (set_beacon)
++ 		ieee802_11_update_beacons(hapd->iface);
++@@ -8824,6 +8868,8 @@ static void handle_assoc_cb(struct hosta
++ 		return;
++ 	}
++ 
+++	assoc_resp_pending_clear(sta);
+++
++ #ifdef CONFIG_IEEE80211BE
++ 	if (ap_sta_is_mld(hapd, sta) &&
++ 	    hapd->mld_link_id != sta->mld_assoc_link_id) {
++--- a/src/ap/sta_info.h
+++++ b/src/ap/sta_info.h
++@@ -269,6 +269,7 @@ struct sta_info {
++ 	u16 last_seq_ctrl;
++ 	/* Last Authentication/(Re)Association Request/Action frame subtype */
++ 	u8 last_subtype;
+++	struct os_reltime assoc_resp_pending_since;
++ 
++ #ifdef CONFIG_MBO
++ 	u8 cell_capa; /* 0 = unknown (not an MBO STA); otherwise,
+diff --git a/package/network/services/hostapd/patches/823-nl80211-End-the-wait-for-a-reply-on-a-positive-error.patch b/package/network/services/hostapd/patches/823-nl80211-End-the-wait-for-a-reply-on-a-positive-error.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/hostapd/patches/823-nl80211-End-the-wait-for-a-reply-on-a-positive-error.patch
+@@ -0,0 +1,40 @@
++From: Felix Fietkau <nbd@nbd.name>
++Date: Fri, 23 Oct 2026 22:00:00 +0200
++Subject: [PATCH] nl80211: End the wait for a reply on a positive error
++
++send_and_recv_glb() reads replies while err.err is positive, and
++error_handler() copies the error of an NLMSG_ERROR message to err.err
++unchanged. A kernel answer with a positive error value therefore counts
++as no answer: the acknowledgement of the request was read, no other
++message follows, and nl_recvmsgs() blocks in recvmsg() for ever. The
++event loop stops, and with it every control and ubus interface.
++
++On mt7996 the station request (NL80211_CMD_NEW_STATION or SET_STATION)
++of add_associated_sta() was answered with error 65539, apparently a
++firmware status that the driver returned as a positive value. hostapd then stopped in the middle of an association.
++
++The value is invalid, but the answer to the request has arrived, so the
++wait must end. Take a positive error as -EPROTO and log the raw value
++with the message type and command, so that the request fails and the
++driver defect stays visible.
++
++Signed-off-by: Felix Fietkau <nbd@nbd.name>
++---
++--- a/src/drivers/driver_nl80211.c
+++++ b/src/drivers/driver_nl80211.c
++@@ -384,6 +384,15 @@ static int error_handler(struct sockaddr
++ 	int rem;
++ 
++ 	err_args->err = err->error;
+++	if (err_args->err > 0) {
+++		/* send_and_recv_glb() waits for a reply while err is positive */
+++		wpa_printf(MSG_ERROR,
+++			   "nl80211: kernel answered message type %u command %u with invalid error %d",
+++			   orig_nlh->nlmsg_type,
+++			   ((struct genlmsghdr *) nlmsg_data(orig_nlh))->cmd,
+++			   err->error);
+++		err_args->err = -EPROTO;
+++	}
++ 	if (err_args->err_info)
++ 		err_args->err_info->link_id = -1;
++ 
+diff --git a/package/network/services/hostapd/patches/923-AP-ignore-a-Deauth-Disassoc-TX-status-after-its-call.patch b/package/network/services/hostapd/patches/923-AP-ignore-a-Deauth-Disassoc-TX-status-after-its-call.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/hostapd/patches/923-AP-ignore-a-Deauth-Disassoc-TX-status-after-its-call.patch
+@@ -0,0 +1,67 @@
++From: Felix Fietkau <nbd@nbd.name>
++Subject: [PATCH] AP: ignore a Deauth/Disassoc TX status after its callback
++ ended
++
++WLAN_STA_PENDING_DEAUTH_CB and WLAN_STA_PENDING_DISASSOC_CB mark the
++callback that the TX status of a Deauthentication or Disassociation
++frame runs. Only ap_sta_deauth_cb() and ap_sta_disassoc_cb() clear
++them, so the flag stays set where the two second timeout runs the
++callback first, or where ap_sta_clear_disconnect_timeouts() cancels it
++for a new authentication or association. A later TX status of the
++frame, for example from a driver that holds the frame for a STA in
++power save until the removal flushes it, then runs the callback again.
++It removes the STA from the driver a second time, or removes the new
++association of a STA that came back within the wait.
++
++Clear the flag where the callback runs, from the TX status or from the
++timeout, and where ap_sta_clear_disconnect_timeouts() cancels it. A
++later TX status of the frame is then ignored, as that of a test frame
++is.
++
++Fixes: 4dc03726de07 ("Delay STA entry removal until Deauth/Disassoc TX status in AP mode")
++Fixes: cc28ad8cdf38 ("Fix Deauth/Disassoc callback handling with test frames")
++Signed-off-by: Felix Fietkau <nbd@nbd.name>
++---
++--- a/src/ap/sta_info.c
+++++ b/src/ap/sta_info.c
++@@ -1275,6 +1275,7 @@ static void ap_sta_disassoc_cb_timeout(void *eloop_ctx, void *timeout_ctx)
++ 
++ 	wpa_printf(MSG_DEBUG, "%s: Disassociation callback for STA " MACSTR,
++ 		   hapd->conf->iface, MAC2STR(sta->addr));
+++	sta->flags &= ~WLAN_STA_PENDING_DISASSOC_CB;
++ 	ap_sta_remove(hapd, sta);
++ 	mlme_disassociate_indication(hapd, sta, sta->disassoc_reason);
++ }
++@@ -1357,6 +1358,7 @@ static void ap_sta_deauth_cb_timeout(void *eloop_ctx, void *timeout_ctx)
++ 
++ 	wpa_printf(MSG_DEBUG, "%s: Deauthentication callback for STA " MACSTR,
++ 		   hapd->conf->iface, MAC2STR(sta->addr));
+++	sta->flags &= ~WLAN_STA_PENDING_DEAUTH_CB;
++ 	ap_sta_remove(hapd, sta);
++ 	mlme_deauthenticate_indication(hapd, sta, sta->deauth_reason);
++ }
++@@ -2245,7 +2247,6 @@ void ap_sta_deauth_cb(struct hostapd_data *hapd, struct sta_info *sta)
++ 		wpa_printf(MSG_DEBUG, "Ignore deauth cb for test frame");
++ 		return;
++ 	}
++-	sta->flags &= ~WLAN_STA_PENDING_DEAUTH_CB;
++ 	eloop_cancel_timeout(ap_sta_deauth_cb_timeout, hapd, sta);
++ 	ap_sta_deauth_cb_timeout(hapd, sta);
++ }
++@@ -2257,7 +2258,6 @@ void ap_sta_disassoc_cb(struct hostapd_data *hapd, struct sta_info *sta)
++ 		wpa_printf(MSG_DEBUG, "Ignore disassoc cb for test frame");
++ 		return;
++ 	}
++-	sta->flags &= ~WLAN_STA_PENDING_DISASSOC_CB;
++ 	eloop_cancel_timeout(ap_sta_disassoc_cb_timeout, hapd, sta);
++ 	ap_sta_disassoc_cb_timeout(hapd, sta);
++ }
++@@ -2276,6 +2276,8 @@ void ap_sta_clear_disconnect_timeouts(struct hostapd_data *hapd,
++ 			   "%s: Removed ap_sta_disassoc_cb_timeout timeout for "
++ 			   MACSTR,
++ 			   hapd->conf->iface, MAC2STR(sta->addr));
+++	sta->flags &= ~(WLAN_STA_PENDING_DEAUTH_CB |
+++			WLAN_STA_PENDING_DISASSOC_CB);
++ 	if (eloop_cancel_timeout(ap_sta_delayed_1x_auth_fail_cb, hapd, sta) > 0)
++ 	{
++ 		wpa_printf(MSG_DEBUG,
+diff --git a/package/network/services/hostapd/patches/927-FT-use-the-VLAN-ID-of-the-PSK-with-ft_psk_generate_local.patch b/package/network/services/hostapd/patches/927-FT-use-the-VLAN-ID-of-the-PSK-with-ft_psk_generate_local.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/hostapd/patches/927-FT-use-the-VLAN-ID-of-the-PSK-with-ft_psk_generate_local.patch
+@@ -0,0 +1,78 @@
++From ad66108dbc5a8a28b7164c6cd05eda6550f94481 Mon Sep 17 00:00:00 2001
++From: =?UTF-8?q?Old=C5=99ich=20Jedli=C4=8Dka?= <oldium.pro@gmail.com>
++Date: Fri, 20 Nov 2026 20:35:22 +0100
++Subject: [PATCH] FT: Use the VLAN ID of the PSK with ft_psk_generate_local=1
++MIME-Version: 1.0
++Content-Type: text/plain; charset=UTF-8
++Content-Transfer-Encoding: 8bit
++
++A PSK in wpa_psk_file can have a VLAN ID (vlanid=<VLAN ID>). After the
++4-way handshake, wpa_auth_update_vlan() assigns the STA to the VLAN of
++the PSK that matched. With ft_psk_generate_local=1, FT-PSK finds the
++PSK in wpa_ft_psk_pmk_r1() without fetching its VLAN ID, and
++wpa_ft_set_vlan() then sets the VLAN that the STA entry on the target
++AP has, which is normally none. The STA thus leaves the VLAN of its PSK
++when it roams with FT.
++
++Fetch the VLAN ID together with the PSK. If the matching PSK has a VLAN
++ID, use it as the VLAN of the STA in place of the VLAN of the STA
++entry, which wpa_auth_update_vlan() replaces in the same way. Leave the
++VLAN as it is with CONFIG_NO_VLAN, where wpa_auth_update_vlan() does
++not change it either.
++
++This is based on a fix by regae in an OpenWrt fork:
++https://github.com/regae/openwrt/commit/f5c03f58cf7ee11d5eee3805d78d83786c21adaa
++
++Backport of hostap commit ad66108dbc5a.
++
++Signed-off-by: Oldřich Jedlička <oldium.pro@gmail.com>
++---
++--- a/src/ap/wpa_auth_ft.c
+++++ b/src/ap/wpa_auth_ft.c
++@@ -664,12 +664,12 @@ static int wpa_ft_action_send(struct wpa
++ 
++ static const u8 * wpa_ft_get_psk(struct wpa_authenticator *wpa_auth,
++ 				 const u8 *addr, const u8 *p2p_dev_addr,
++-				 const u8 *prev_psk)
+++				 const u8 *prev_psk, int *vlan_id)
++ {
++ 	if (wpa_auth->cb->get_psk == NULL)
++ 		return NULL;
++ 	return wpa_auth->cb->get_psk(wpa_auth->cb_ctx, addr, p2p_dev_addr,
++-				     prev_psk, NULL, NULL);
+++				     prev_psk, NULL, vlan_id);
++ }
++ 
++ 
++@@ -2951,12 +2951,13 @@ static int wpa_ft_psk_pmk_r1(struct wpa_
++ 	const u8 *ssid = wpa_auth->conf.ssid;
++ 	size_t ssid_len = wpa_auth->conf.ssid_len;
++ 	int pairwise;
+++	int vlan_id = 0;
++ 
++ 	pairwise = sm->pairwise;
++ 
++ 	for (;;) {
++ 		pmk = wpa_ft_get_psk(wpa_auth, sm->addr, sm->p2p_dev_addr,
++-				     pmk);
+++				     pmk, &vlan_id);
++ 		if (pmk == NULL)
++ 			break;
++ 
++@@ -2978,6 +2979,16 @@ static int wpa_ft_psk_pmk_r1(struct wpa_
++ 			*out_pairwise = pairwise;
++ 		os_memcpy(sm->PMK, pmk, PMK_LEN);
++ 		sm->pmk_len = PMK_LEN;
+++#ifndef CONFIG_NO_VLAN
+++		if (out_vlan && vlan_id) {
+++			/* The VLAN ID of the PSK replaces the VLAN of the STA
+++			 * as in wpa_auth_update_vlan() after the 4-way
+++			 * handshake. */
+++			os_memset(out_vlan, 0, sizeof(*out_vlan));
+++			out_vlan->notempty = 1;
+++			out_vlan->untagged = vlan_id;
+++		} else
+++#endif /* CONFIG_NO_VLAN */
++ 		if (out_vlan &&
++ 		    wpa_ft_get_vlan(sm->wpa_auth, sm->addr, out_vlan) < 0) {
++ 			wpa_printf(MSG_DEBUG, "FT: vlan not available for STA "
+diff --git a/package/network/services/hostapd/src/src/ap/ubus.c b/package/network/services/hostapd/src/src/ap/ubus.c
+--- a/package/network/services/hostapd/src/src/ap/ubus.c
++++ b/package/network/services/hostapd/src/src/ap/ubus.c
+@@ -86,6 +86,7 @@ static void hostapd_ubus_ref_dec(void)
+ 	if (ctx_ref)
+ 		return;
+ 
++	eloop_cancel_timeout(ubus_reconnect_timeout, ctx, NULL);
+ 	uloop_fd_delete(&ctx->sock);
+ 	ubus_free(ctx);
+ 	ctx = NULL;
+@@ -123,21 +124,33 @@ static void
+ hostapd_bss_del_ban(void *eloop_data, void *user_ctx)
+ {
+ 	struct ubus_banned_client *ban = eloop_data;
+-	struct hostapd_data *hapd = user_ctx;
++	struct hostapd_ubus_bss *ubus = user_ctx;
+ 
+-	avl_delete(&hapd->ubus.banned, &ban->avl);
+-	free(ban);
++	avl_delete(&ubus->banned, &ban->avl);
++	os_free(ban);
++}
++
++static void
++hostapd_bss_flush_bans(struct hostapd_ubus_bss *ubus)
++{
++	struct ubus_banned_client *ban, *tmp;
++
++	avl_for_each_element_safe(&ubus->banned, ban, avl, tmp) {
++		eloop_cancel_timeout(hostapd_bss_del_ban, ban, ubus);
++		hostapd_bss_del_ban(ban, ubus);
++	}
+ }
+ 
+ static void
+ hostapd_bss_ban_client(struct hostapd_data *hapd, u8 *addr, int time)
+ {
++	struct hostapd_ubus_bss *ubus = &hapd->ubus;
+ 	struct ubus_banned_client *ban;
+ 
+ 	if (time < 0)
+ 		time = 0;
+ 
+-	ban = avl_find_element(&hapd->ubus.banned, addr, ban, avl);
++	ban = avl_find_element(&ubus->banned, addr, ban, avl);
+ 	if (!ban) {
+ 		if (!time)
+ 			return;
+@@ -145,16 +158,17 @@ hostapd_bss_ban_client(struct hostapd_data *hapd, u8 *addr, int time)
+ 		ban = os_zalloc(sizeof(*ban));
+ 		memcpy(ban->addr, addr, sizeof(ban->addr));
+ 		ban->avl.key = ban->addr;
+-		avl_insert(&hapd->ubus.banned, &ban->avl);
++		avl_insert(&ubus->banned, &ban->avl);
+ 	} else {
+-		eloop_cancel_timeout(hostapd_bss_del_ban, ban, hapd);
++		eloop_cancel_timeout(hostapd_bss_del_ban, ban, ubus);
+ 		if (!time) {
+-			hostapd_bss_del_ban(ban, hapd);
++			hostapd_bss_del_ban(ban, ubus);
+ 			return;
+ 		}
+ 	}
+ 
+-	eloop_register_timeout(0, time * 1000, hostapd_bss_del_ban, ban, hapd);
++	eloop_register_timeout(time / 1000, (time % 1000) * 1000,
++			       hostapd_bss_del_ban, ban, ubus);
+ }
+ 
+ static int
+@@ -1594,12 +1608,13 @@ static int
+ hostapd_bss_tr_send(struct hostapd_data *hapd, u8 *addr, bool disassoc_imminent, bool abridged,
+ 		    u16 disassoc_timer, u8 validity_period, u8 dialog_token,
+ 		    struct blob_attr *neighbors, bool mbo, u8 mbo_reason, u8 cell_pref,
+-		    u8 reassoc_delay)
++		    u16 reassoc_delay)
+ {
+ 	struct blob_attr *cur;
+ 	struct sta_info *sta;
+ 	int nr_len = 0;
+ 	int rem;
++	int ret;
+ 	u8 *nr = NULL;
+ 	u8 req_mode = 0;
+ 	u8 mbo_buf[10];
+@@ -1609,6 +1624,42 @@ hostapd_bss_tr_send(struct hostapd_data *hapd, u8 *addr, bool disassoc_imminent,
+ 	if (!sta)
+ 		return UBUS_STATUS_NOT_FOUND;
+ 
++#ifdef CONFIG_MBO
++	/* Only describe the transition in MBO terms when the caller asked for
++	 * it. Building the attributes unconditionally put whatever the caller
++	 * left unset into the frame. */
++	if (mbo) {
++		u8 *mbo_pos = mbo_buf;
++
++		if (mbo_reason > MBO_TRANSITION_REASON_PREMIUM_AP)
++			return UBUS_STATUS_INVALID_ARGUMENT;
++
++		if (cell_pref != MBO_CELL_PREF_EXCLUDED &&
++		    cell_pref != MBO_CELL_PREF_NO_USE &&
++		    cell_pref != MBO_CELL_PREF_USE)
++			return UBUS_STATUS_INVALID_ARGUMENT;
++
++		if (reassoc_delay && !disassoc_imminent)
++			return UBUS_STATUS_INVALID_ARGUMENT;
++
++		*mbo_pos++ = MBO_ATTR_ID_TRANSITION_REASON;
++		*mbo_pos++ = 1;
++		*mbo_pos++ = mbo_reason;
++		*mbo_pos++ = MBO_ATTR_ID_CELL_DATA_PREF;
++		*mbo_pos++ = 1;
++		*mbo_pos++ = cell_pref;
++
++		if (reassoc_delay) {
++			*mbo_pos++ = MBO_ATTR_ID_ASSOC_RETRY_DELAY;
++			*mbo_pos++ = 2;
++			WPA_PUT_LE16(mbo_pos, reassoc_delay);
++			mbo_pos += 2;
++		}
++
++		mbo_len = mbo_pos - mbo_buf;
++	}
++#endif
++
+ 	if (neighbors) {
+ 		u8 *nr_cur;
+ 
+@@ -1638,7 +1689,7 @@ hostapd_bss_tr_send(struct hostapd_data *hapd, u8 *addr, bool disassoc_imminent,
+ 			*nr_cur++ = WLAN_EID_NEIGHBOR_REPORT;
+ 			*nr_cur++ = (u8) len;
+ 			if (hexstr2bin(blobmsg_data(cur), nr_cur, len)) {
+-				free(nr);
++				os_free(nr);
+ 				return UBUS_STATUS_INVALID_ARGUMENT;
+ 			}
+ 
+@@ -1655,47 +1706,11 @@ hostapd_bss_tr_send(struct hostapd_data *hapd, u8 *addr, bool disassoc_imminent,
+ 	if (disassoc_imminent)
+ 		req_mode |= WNM_BSS_TM_REQ_DISASSOC_IMMINENT;
+ 
+-#ifdef CONFIG_MBO
+-	/* Only describe the transition in MBO terms when the caller asked for
+-	 * it. Building the attributes unconditionally put whatever the caller
+-	 * left unset into the frame. */
+-	if (mbo) {
+-		u8 *mbo_pos = mbo_buf;
+-
+-		if (mbo_reason > MBO_TRANSITION_REASON_PREMIUM_AP)
+-			return UBUS_STATUS_INVALID_ARGUMENT;
+-
+-		if (cell_pref != MBO_CELL_PREF_EXCLUDED &&
+-		    cell_pref != MBO_CELL_PREF_NO_USE &&
+-		    cell_pref != MBO_CELL_PREF_USE)
+-			return UBUS_STATUS_INVALID_ARGUMENT;
+-
+-		if (reassoc_delay > 65535 || (reassoc_delay && !disassoc_imminent))
+-			return UBUS_STATUS_INVALID_ARGUMENT;
+-
+-		*mbo_pos++ = MBO_ATTR_ID_TRANSITION_REASON;
+-		*mbo_pos++ = 1;
+-		*mbo_pos++ = mbo_reason;
+-		*mbo_pos++ = MBO_ATTR_ID_CELL_DATA_PREF;
+-		*mbo_pos++ = 1;
+-		*mbo_pos++ = cell_pref;
+-
+-		if (reassoc_delay) {
+-			*mbo_pos++ = MBO_ATTR_ID_ASSOC_RETRY_DELAY;
+-			*mbo_pos++ = 2;
+-			WPA_PUT_LE16(mbo_pos, reassoc_delay);
+-			mbo_pos += 2;
+-		}
+-
+-		mbo_len = mbo_pos - mbo_buf;
+-	}
+-#endif
+-
+-	if (wnm_send_bss_tm_req(hapd, sta, req_mode, disassoc_timer, validity_period, NULL,
+-				dialog_token, NULL, nr, nr_len, mbo_len ? mbo_buf : NULL, mbo_len))
+-		return UBUS_STATUS_UNKNOWN_ERROR;
++	ret = wnm_send_bss_tm_req(hapd, sta, req_mode, disassoc_timer, validity_period, NULL,
++				  dialog_token, NULL, nr, nr_len, mbo_len ? mbo_buf : NULL, mbo_len);
++	os_free(nr);
+ 
+-	return 0;
++	return ret ? UBUS_STATUS_UNKNOWN_ERROR : 0;
+ }
+ 
+ enum {
+@@ -1744,9 +1759,9 @@ hostapd_bss_transition_request(struct ubus_context *ctx, struct ubus_object *obj
+ 	bool abridged;
+ 	bool da_imminent;
+ 	bool mbo = false;
+-	u8 mbo_reason = MBO_TRANSITION_REASON_UNSPECIFIED;
+-	u8 cell_pref = MBO_CELL_PREF_NO_USE;
+-	u8 reassoc_delay = 0;
++	u32 mbo_reason = MBO_TRANSITION_REASON_UNSPECIFIED;
++	u32 cell_pref = MBO_CELL_PREF_NO_USE;
++	u32 reassoc_delay = 0;
+ 
+ 	blobmsg_parse(bss_tr_policy, __BSS_TR_DISASSOC_MAX, tb, blob_data(msg), blob_len(msg));
+ 
+@@ -1783,8 +1798,14 @@ hostapd_bss_transition_request(struct ubus_context *ctx, struct ubus_object *obj
+ 		reassoc_delay = blobmsg_get_u32(tb[BSS_TR_REASSOC_DELAY]);
+ 		mbo = true;
+ 	}
++
++	if (mbo_reason > 0xff || cell_pref > 0xff || reassoc_delay > 0xffff)
++		return UBUS_STATUS_INVALID_ARGUMENT;
+ #endif
+ 
++	if (dialog_token > 0xff || valid_period > 0xff || da_timer > 0xffff)
++		return UBUS_STATUS_INVALID_ARGUMENT;
++
+ 	return hostapd_bss_tr_send(hapd, addr, da_imminent, abridged, da_timer, valid_period,
+ 				   dialog_token, tb[BSS_TR_NEIGHBORS], mbo, mbo_reason, cell_pref,
+ 				   reassoc_delay);
+@@ -2082,7 +2103,8 @@ void hostapd_ubus_add_bss(struct hostapd_data *hapd)
+ 		obj->subscribe_cb = hostapd_bss_subscribe_cb;
+ 	}
+ 	ret = ubus_add_object(ctx, obj);
+-	hostapd_ubus_ref_inc();
++	if (!ret)
++		hostapd_ubus_ref_inc();
+ }
+ 
+ void hostapd_ubus_free_bss(struct hostapd_data *hapd)
+@@ -2095,14 +2117,14 @@ void hostapd_ubus_free_bss(struct hostapd_data *hapd)
+ 		return;
+ #endif
+ 
+-	if (!ctx)
+-		return;
+-
+-	if (obj->id) {
++	if (ctx && obj->id) {
+ 		ubus_remove_object(ctx, obj);
+ 		hostapd_ubus_ref_dec();
+ 	}
+ 
++	if (name)
++		hostapd_bss_flush_bans(&hapd->ubus);
++
+ 	free(name);
+ 	obj->name = NULL;
+ }
+diff --git a/package/network/services/hostapd/src/src/ap/ucode.c b/package/network/services/hostapd/src/src/ap/ucode.c
+--- a/package/network/services/hostapd/src/src/ap/ucode.c
++++ b/package/network/services/hostapd/src/src/ap/ucode.c
+@@ -521,7 +521,7 @@ uc_hostapd_iface_set_bss_order(uc_vm_t *vm, size_t nargs)
+ 		struct hostapd_data *bss;
+ 
+ 		bss = ucv_resource_data(ucv_array_get(bss_list, i), "hostapd.bss");
+-		if (bss->iface != iface)
++		if (!bss || bss->iface != iface)
+ 			goto free;
+ 
+ 		for (size_t k = 0; k < i; k++)
+diff --git a/package/network/services/hostapd/src/src/utils/ucode.c b/package/network/services/hostapd/src/src/utils/ucode.c
+--- a/package/network/services/hostapd/src/src/utils/ucode.c
++++ b/package/network/services/hostapd/src/src/utils/ucode.c
+@@ -176,6 +176,13 @@ uc_value_t *uc_wpa_freq_info(uc_vm_t *vm, size_t nargs)
+ 	if (!sec_channel)
+ 		return ret;
+ 
++	if (freq_val < 3000) {
++		ucv_object_add(ret, "center_seg0_idx", ucv_int64_new(0));
++		ucv_object_add(ret, "center_freq1",
++			       ucv_int64_new(freq_val + sec_channel * 10));
++		return ret;
++	}
++
+ 	if (freq_val >= 5900)
+ 		center_ofs = 0;
+ 	else if (freq_val >= 5745)
+@@ -186,10 +193,7 @@ uc_value_t *uc_wpa_freq_info(uc_vm_t *vm, size_t nargs)
+ 	tmp_channel &= ~((8 << width) - 1);
+ 	center_idx = tmp_channel + center_ofs + (4 << width) - 1;
+ 
+-	if (freq_val < 3000)
+-		ucv_object_add(ret, "center_seg0_idx", ucv_int64_new(0));
+-	else
+-		ucv_object_add(ret, "center_seg0_idx", ucv_int64_new(center_idx));
++	ucv_object_add(ret, "center_seg0_idx", ucv_int64_new(center_idx));
+ 	center_idx = (center_idx - channel) * 5 + freq_val;
+ 	ucv_object_add(ret, "center_freq1", ucv_int64_new(center_idx));
+ 

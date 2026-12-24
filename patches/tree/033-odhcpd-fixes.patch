@@ -1,0 +1,636 @@
+odhcpd: DHCPv6 and NDP fixes
+
+The fixes of OpenWrt 25.12, as patches on the version of the base.
+
+diff --git a/package/network/services/odhcpd/Makefile b/package/network/services/odhcpd/Makefile
+--- a/package/network/services/odhcpd/Makefile
++++ b/package/network/services/odhcpd/Makefile
+@@ -8,7 +8,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=odhcpd
+-PKG_RELEASE:=2
++PKG_RELEASE:=3
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL=$(PROJECT_GIT)/project/odhcpd.git
+diff --git a/package/network/services/odhcpd/patches/1001-dhcpv6-drop-relay-messages-without-a-client-message.patch b/package/network/services/odhcpd/patches/1001-dhcpv6-drop-relay-messages-without-a-client-message.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/odhcpd/patches/1001-dhcpv6-drop-relay-messages-without-a-client-message.patch
+@@ -0,0 +1,61 @@
++From 5fe5b6fc4f869f5c0405bf27ecd29c4a9f21c2af Mon Sep 17 00:00:00 2001
++From: Duc Anh Luu <luuducanh05051995@gmail.com>
++Date: Sat, 24 Oct 2026 16:28:20 +0700
++Subject: [PATCH 01/11] dhcpv6: drop relay messages without a client message
++
++A Relay-Forward whose RELAY_MSG option is empty, or a relay chain deeper
++than DHCPV6_HOP_COUNT_LIMIT, never yields a client message:
++handle_nested_message() returns without updating hdr, so
++handle_client_request() goes on treating the Relay-Forward header as a
++client message. update_nested_message() then recurses into the
++zero-length RELAY_MSG payload and reads its msg_type one byte past the
++end of the datagram, and rewrites that byte to RELAY_REPL if it happens
++to hold RELAY_FORW. Any client on the link can trigger this with a
++single unauthenticated DHCPv6 packet.
++
++Drop the request when no client message was found, and make
++update_nested_message() check the length before reading the header.
++
++Found with libFuzzer + AddressSanitizer, reproduced against the daemon.
++
++Signed-off-by: Duc Anh Luu <luuducanh05051995@gmail.com>
++[split from a combined fix, reworded the subject]
++Link: https://github.com/openwrt/odhcpd/pull/428
++Signed-off-by: John Crispin <john@phrozen.org>
++(cherry picked from commit 079f447ccc0bf21b8f3657f16b4f91601e082d30)
++Link: https://github.com/openwrt/odhcpd/pull/472
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ src/dhcpv6.c | 10 ++++++++--
++ 1 file changed, 8 insertions(+), 2 deletions(-)
++
++diff --git a/src/dhcpv6.c b/src/dhcpv6.c
++index 082e9d3..639feb0 100644
++--- a/src/dhcpv6.c
+++++ b/src/dhcpv6.c
++@@ -237,7 +237,7 @@ static void handle_nested_message(uint8_t *data, size_t len, unsigned depth,
++ static void update_nested_message(uint8_t *data, size_t len, unsigned depth, ssize_t pdiff)
++ {
++ 	struct dhcpv6_relay_header *hdr = (struct dhcpv6_relay_header*)data;
++-	if (hdr->msg_type != DHCPV6_MSG_RELAY_FORW)
+++	if (len < sizeof(*hdr) || hdr->msg_type != DHCPV6_MSG_RELAY_FORW)
++ 		return;
++ 
++ 	hdr->msg_type = DHCPV6_MSG_RELAY_REPL;
++@@ -695,9 +695,15 @@ static void handle_client_request(void *addr, void *data, size_t len,
++ 		[IOV_BOOTFILE_URL] = {NULL, 0}
++ 	};
++ 
++-	if (hdr->msg_type == DHCPV6_MSG_RELAY_FORW)
+++	if (hdr->msg_type == DHCPV6_MSG_RELAY_FORW) {
++ 		handle_nested_message(data, len, 0, &hdr, &opts, &opts_end, iov);
++ 
+++		/* No client message found inside the relay chain (truncated
+++		 * RELAY_MSG or hop limit reached) */
+++		if (hdr->msg_type == DHCPV6_MSG_RELAY_FORW)
+++			return;
+++	}
+++
++ 	if (!IN6_IS_ADDR_MULTICAST((struct in6_addr *)dest_addr) && iov[IOV_NESTED].iov_len == 0 &&
++ 	    (hdr->msg_type == DHCPV6_MSG_SOLICIT || hdr->msg_type == DHCPV6_MSG_CONFIRM ||
++ 	     hdr->msg_type == DHCPV6_MSG_REBIND || hdr->msg_type == DHCPV6_MSG_INFORMATION_REQUEST))
+diff --git a/package/network/services/odhcpd/patches/1002-dhcpv6-ia-accept-only-the-sub-option-of-the-IA-type.patch b/package/network/services/odhcpd/patches/1002-dhcpv6-ia-accept-only-the-sub-option-of-the-IA-type.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/odhcpd/patches/1002-dhcpv6-ia-accept-only-the-sub-option-of-the-IA-type.patch
+@@ -0,0 +1,60 @@
++From 6c78559921c60dffc44e5bdda49fb0acb8e23e39 Mon Sep 17 00:00:00 2001
++From: Duc Anh Luu <luuducanh05051995@gmail.com>
++Date: Sat, 24 Oct 2026 16:28:20 +0700
++Subject: [PATCH 02/11] dhcpv6-ia: accept only the sub-option of the IA type
++
++build_ia() and dhcpv6_ia_on_link() accept IA_PREFIX and IA_ADDR
++sub-options in either IA type, but pick the structure layout from the
++parent IA type. An IA_ADDR (28 bytes) inside an IA_PD is read as a
++29-byte dhcpv6_ia_prefix, so the 16-byte memcmp() of ia_p->addr reads
++one byte past the option and, if it is the last option, past the
++datagram. A 62-byte multicast Rebind is enough; with the IA_PD ending
++exactly at the 8192-byte receive buffer the read leaves data_buf in
++odhcpd_receive_packets(). The comparison result decides whether the
++address is echoed back with zero lifetimes, so the client can observe
++whether the out-of-bounds byte is zero.
++
++Only accept the sub-option type that belongs to the IA (IA_PREFIX in
++IA_PD, IA_ADDR in IA_NA), as RFC 8415 sections 21.4 and 21.21 require.
++
++Found with libFuzzer + AddressSanitizer, reproduced against the daemon.
++
++Signed-off-by: Duc Anh Luu <luuducanh05051995@gmail.com>
++[split from a combined fix, reworded the subject]
++Link: https://github.com/openwrt/odhcpd/pull/428
++Signed-off-by: John Crispin <john@phrozen.org>
++(cherry picked from commit 6828041a914fcc9ef14b536c09898354d854c253)
++Link: https://github.com/openwrt/odhcpd/pull/472
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ src/dhcpv6-ia.c | 10 ++++++----
++ 1 file changed, 6 insertions(+), 4 deletions(-)
++
++diff --git a/src/dhcpv6-ia.c b/src/dhcpv6-ia.c
++index 7096d47..e568fee 100644
++--- a/src/dhcpv6-ia.c
+++++ b/src/dhcpv6-ia.c
++@@ -753,8 +753,9 @@ static size_t build_ia(uint8_t *buf, size_t buflen, uint16_t status,
++ 			struct dhcpv6_ia_addr *ia_a = (struct dhcpv6_ia_addr *)&odata[-DHCPV6_OPT_HDR_SIZE];
++ 			bool found = false;
++ 
++-			if ((otype != DHCPV6_OPT_IA_PREFIX || olen < sizeof(*ia_p) - DHCPV6_OPT_HDR_SIZE) &&
++-					(otype != DHCPV6_OPT_IA_ADDR || olen < sizeof(*ia_a) - DHCPV6_OPT_HDR_SIZE))
+++			if (ia->type == htons(DHCPV6_OPT_IA_PD) ?
+++			    (otype != DHCPV6_OPT_IA_PREFIX || olen < sizeof(*ia_p) - DHCPV6_OPT_HDR_SIZE) :
+++			    (otype != DHCPV6_OPT_IA_ADDR || olen < sizeof(*ia_a) - DHCPV6_OPT_HDR_SIZE))
++ 				continue;
++ 
++ 			if (a) {
++@@ -934,8 +935,9 @@ static bool dhcpv6_ia_on_link(const struct dhcpv6_ia_hdr *ia, struct dhcpv6_leas
++ 		struct dhcpv6_ia_prefix *p = (struct dhcpv6_ia_prefix *)&odata[-DHCPV6_OPT_HDR_SIZE];
++ 		struct dhcpv6_ia_addr *n = (struct dhcpv6_ia_addr *)&odata[-DHCPV6_OPT_HDR_SIZE];
++ 
++-		if ((otype != DHCPV6_OPT_IA_PREFIX || olen < sizeof(*p) - DHCPV6_OPT_HDR_SIZE) &&
++-				(otype != DHCPV6_OPT_IA_ADDR || olen < sizeof(*n) - DHCPV6_OPT_HDR_SIZE))
+++		if (ia->type == htons(DHCPV6_OPT_IA_PD) ?
+++		    (otype != DHCPV6_OPT_IA_PREFIX || olen < sizeof(*p) - DHCPV6_OPT_HDR_SIZE) :
+++		    (otype != DHCPV6_OPT_IA_ADDR || olen < sizeof(*n) - DHCPV6_OPT_HDR_SIZE))
++ 			continue;
++ 
++ 		onlink = false;
+diff --git a/package/network/services/odhcpd/patches/1003-dhcpv6-ia-skip-invalid-parent-prefixes-for-PD-routes.patch b/package/network/services/odhcpd/patches/1003-dhcpv6-ia-skip-invalid-parent-prefixes-for-PD-routes.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/odhcpd/patches/1003-dhcpv6-ia-skip-invalid-parent-prefixes-for-PD-routes.patch
+@@ -0,0 +1,40 @@
++From bd55e0dd21c335cf73e4b8d8f1be5a3baeee41fe Mon Sep 17 00:00:00 2001
++From: lightingghost <zhenp3ngzhou@gmail.com>
++Date: Wed, 9 Sep 2026 08:48:47 -0700
++Subject: [PATCH 03/11] dhcpv6-ia: skip invalid parent prefixes for PD routes
++
++The IA_PD reply path uses valid_prefix_length() to skip interface prefixes
++that cannot contain the delegated prefix, but __apply_lease() does not.
++
++As a result, a /64 PD lease on an interface carrying both a shorter prefix
++and an on-link /64 can install a route for the on-link /64 via the downstream
++client, even though that prefix was never delegated.
++
++Apply the same prefix-length validation before installing PD routes.
++
++This keeps route installation consistent with the IA_PD reply path and
++prevents a delegated /64 from replacing the directly-connected route of a
++/64 parent prefix.
++
++Signed-off-by: lightingghost <zhenp3ngzhou@gmail.com>
++(cherry picked from commit f97b5d335c513cedd5b81ef9f39bdc799de8f535)
++Link: https://github.com/openwrt/odhcpd/pull/472
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ src/dhcpv6-ia.c | 3 +++
++ 1 file changed, 3 insertions(+)
++
++diff --git a/src/dhcpv6-ia.c b/src/dhcpv6-ia.c
++index e568fee..babd2dd 100644
++--- a/src/dhcpv6-ia.c
+++++ b/src/dhcpv6-ia.c
++@@ -298,6 +298,9 @@ static void __apply_lease(struct dhcpv6_lease *a,
++ 		if (ADDR_MATCH_PIO_FILTER(&addrs[i], a->iface))
++ 			continue;
++ 
+++		if (!valid_prefix_length(a, addrs[i].prefix_len))
+++			continue;
+++
++ 		prefix = addrs[i].addr.in6;
++ 		prefix.s6_addr32[1] |= htonl(a->assigned_subnet_id);
++ 		prefix.s6_addr32[2] = prefix.s6_addr32[3] = 0;
+diff --git a/package/network/services/odhcpd/patches/1004-dhcpv6-ia-ignore-address-changes-while-the-interface.patch b/package/network/services/odhcpd/patches/1004-dhcpv6-ia-ignore-address-changes-while-the-interface.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/odhcpd/patches/1004-dhcpv6-ia-ignore-address-changes-while-the-interface.patch
+@@ -0,0 +1,49 @@
++From 6754ceae5f5c8cb96ae0bac9d5b329e1000ac0bd Mon Sep 17 00:00:00 2001
++From: =?UTF-8?q?David=20H=C3=A4rdeman?= <david@hardeman.nu>
++Date: Wed, 25 Nov 2026 23:42:34 +0000
++Subject: [PATCH 04/11] dhcpv6-ia: ignore address changes while the interface
++ is down
++MIME-Version: 1.0
++Content-Type: text/plain; charset=UTF-8
++Content-Transfer-Encoding: 8bit
++
++When an interface stops running, its DHCPv6 leases are freed, including
++the border lease at the end of ia_assignments. Address changes are still
++handled, though, and handle_addrlist_change() takes the last entry of
++the now empty list as the border lease, i.e. the list head inside
++struct interface, and writes its assigned_subnet_id. That overwrites
++other fields of the interface (on x86_64 half of the oaddrs4 pointer,
++which is freed on the next IPv4 address change).
++
++This happens when IPv6 addresses change while the interface has no
++carrier (e.g. a new delegated prefix while nothing is plugged into it),
++or when an interface is taken down without removing its IPv4 address
++first.
++
++Ignore address changes while the interface has no border lease.
++
++Fixes: 4b38e6b ("config: fix feature for enabling service only when interface RUNNING")
++Signed-off-by: David Härdeman <david@hardeman.nu>
++Link: https://github.com/openwrt/odhcpd/pull/451
++Signed-off-by: Robert Marko <robimarko@gmail.com>
++(cherry picked from commit 378047065483746c9ee5a9aacb96082d5b54bd91)
++Link: https://github.com/openwrt/odhcpd/pull/472
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ src/dhcpv6-ia.c | 3 +++
++ 1 file changed, 3 insertions(+)
++
++diff --git a/src/dhcpv6-ia.c b/src/dhcpv6-ia.c
++index babd2dd..ad62ed3 100644
++--- a/src/dhcpv6-ia.c
+++++ b/src/dhcpv6-ia.c
++@@ -128,6 +128,9 @@ static void dhcpv6_netevent_cb(unsigned long event, struct netevent_handler_info
++ 
++ 	switch (event) {
++ 	case NETEV_ADDR6LIST_CHANGE:
+++		/* Skip interfaces without a border lease, i.e. not running */
+++		if (list_empty(&iface->ia_assignments))
+++			break;
++ 		handle_addrlist_change(info);
++ 		break;
++ 	default:
+diff --git a/package/network/services/odhcpd/patches/1005-dhcpv6-ia-fix-Authentication-option-length-in-Reconf.patch b/package/network/services/odhcpd/patches/1005-dhcpv6-ia-fix-Authentication-option-length-in-Reconf.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/odhcpd/patches/1005-dhcpv6-ia-fix-Authentication-option-length-in-Reconf.patch
+@@ -0,0 +1,38 @@
++From 8d5f41cdb761f7513af8d7f22cc74b117909def2 Mon Sep 17 00:00:00 2001
++From: Andy Chiang <AndyChiang_git@outlook.com>
++Date: Wed, 25 Nov 2026 18:47:20 +0700
++Subject: [PATCH 05/11] dhcpv6-ia: fix Authentication option length in
++ Reconfigure
++
++The option length in send_reconf() was set to sizeof(struct
++dhcpv6_auth_reconfigure), which includes the 4 byte option header, so
++the advertised length exceeds the actual data by 4 bytes. Clients
++that validate option lengths (e.g. dhcpcd) fail to parse the option
++and treat the Reconfigure as unauthenticated.
++
++Subtract DHCPV6_OPT_HDR_SIZE, as already done for the Reconfigure Key
++option in Reply messages.
++
++Signed-off-by: Andy Chiang <AndyChiang_git@outlook.com>
++Link: https://github.com/openwrt/odhcpd/pull/450
++Signed-off-by: Robert Marko <robimarko@gmail.com>
++(cherry picked from commit 5c1b318e77483a52484fc24c800c6fd4993873ae)
++Link: https://github.com/openwrt/odhcpd/pull/472
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ src/dhcpv6-ia.c | 2 +-
++ 1 file changed, 1 insertion(+), 1 deletion(-)
++
++diff --git a/src/dhcpv6-ia.c b/src/dhcpv6-ia.c
++index ad62ed3..d4c291e 100644
++--- a/src/dhcpv6-ia.c
+++++ b/src/dhcpv6-ia.c
++@@ -197,7 +197,7 @@ static int send_reconf(struct dhcpv6_lease *assign)
++ 	};
++ 	struct dhcpv6_auth_reconfigure auth = {
++ 		.type = htons(DHCPV6_OPT_AUTH),
++-		.len = htons(sizeof(struct dhcpv6_auth_reconfigure)),
+++		.len = htons(sizeof(struct dhcpv6_auth_reconfigure) - DHCPV6_OPT_HDR_SIZE),
++ 		.protocol = 3,
++ 		.algorithm = 1,
++ 		.rdm = 0,
+diff --git a/package/network/services/odhcpd/patches/1006-dhcpv6-build-DNR-option-once-per-reply.patch b/package/network/services/odhcpd/patches/1006-dhcpv6-build-DNR-option-once-per-reply.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/odhcpd/patches/1006-dhcpv6-build-DNR-option-once-per-reply.patch
+@@ -0,0 +1,39 @@
++From a9edc1e783ebb74e564e68a7d82bc5093a83c148 Mon Sep 17 00:00:00 2001
++From: Maxim Menshikov <maxim.menshikov@interpretica.io>
++Date: Wed, 2 Dec 2026 19:09:59 +0000
++Subject: [PATCH 06/11] dhcpv6: build DNR option once per reply
++
++A client can list option 144 more than once in its ORO. odhcpd rebuilds
++the DNR records each time without resetting dnrs_len, so each alloca()
++reserves a larger buffer. These allocations can exhaust the stack and
++crash odhcpd.
++
++If odhcpd sends a reply, it contains dnrs_len bytes although only one
++set of DNR records was written. The remaining bytes expose uninitialised
++stack data. DNR must be configured on the interface. No authentication
++is required.
++
++Build the records only for the first occurrence of option 144.
++
++Co-developed-by: Midair <assistant@midair.dev>
++Signed-off-by: Maxim Menshikov <maxim.menshikov@interpretica.io>
++(cherry picked from commit d9dd1aa8a754e434cda67ce6bf6f09d0869ecb08)
++Link: https://github.com/openwrt/odhcpd/pull/472
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ src/dhcpv6.c | 2 ++
++ 1 file changed, 2 insertions(+)
++
++diff --git a/src/dhcpv6.c b/src/dhcpv6.c
++index 639feb0..3d68a5f 100644
++--- a/src/dhcpv6.c
+++++ b/src/dhcpv6.c
++@@ -591,6 +591,8 @@ static void handle_client_request(void *addr, void *data, size_t len,
++ 			break;
++ 
++ 		case DHCPV6_OPT_DNR:
+++			if (dnrs) break;
+++
++ 			for (size_t j = 0; j < iface->dnr_cnt; j++) {
++ 				struct dnr_options *dnr = &iface->dnr[j];
++ 
+diff --git a/package/network/services/odhcpd/patches/1007-ndp-only-install-proxy-entries-on-master-interfaces.patch b/package/network/services/odhcpd/patches/1007-ndp-only-install-proxy-entries-on-master-interfaces.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/odhcpd/patches/1007-ndp-only-install-proxy-entries-on-master-interfaces.patch
+@@ -0,0 +1,54 @@
++From bec55e1d052197a0a021ca5491af9138f7acb51f Mon Sep 17 00:00:00 2001
++From: Jiongyuan Sheng <shengjiongyuan@outlook.com>
++Date: Sun, 15 Nov 2026 01:05:06 +0800
++Subject: [PATCH 07/11] ndp: only install proxy entries on master interfaces
++
++setup_addr_for_relaying() installs a proxy neighbor entry for an address
++learned on one relay interface on every other relay interface. Addresses
++learned on the upstream (master) interface therefore also get proxy
++entries on downstream (slave) interfaces.
++
++When a downstream host performs DAD for such an address, the kernel
++answers the NS from the slave interface with the router's MAC. The host
++sees a duplicate address and NetworkManager changes its stable-privacy
++IID; the next boot can repeat the same sequence, so the address keeps
++changing.
++
++Only install proxy entries on master interfaces. This keeps the upstream
++proxy entries needed for inbound traffic and avoids the bogus NA on the
++LAN.
++
++ndproxy_slave does not help here: it only changes handle_solicit() for
++non-DAD NS, while setup_addr_for_relaying() ignores iface->external.
++Checking iface->master is also not sufficient because the netevent iface
++may be a different logical interface on the same device (e.g. wan6), so
++filter the destination interface c->master instead.
++
++Tested on OpenWrt 24.10.8 (odhcpd 2025.10.02~b14cf98c, x86_64) with one
++master (wan/eth1) and one slave (lan/br-lan). After the change, a client
++repeatedly using the same stable-privacy address no longer sees DAD
++conflicts; odhcpd debug logs show the proxy entry on wan only.
++
++Signed-off-by: Jiongyuan Sheng <shengjiongyuan@outlook.com>
++Link: https://github.com/openwrt/odhcpd/pull/440
++Signed-off-by: Robert Marko <robimarko@gmail.com>
++(cherry picked from commit 0d3d445640eff110b4d86a3e67d85673e6537a6e)
++Link: https://github.com/openwrt/odhcpd/pull/472
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ src/ndp.c | 2 +-
++ 1 file changed, 1 insertion(+), 1 deletion(-)
++
++diff --git a/src/ndp.c b/src/ndp.c
++index d97b4da..7e95f27 100644
++--- a/src/ndp.c
+++++ b/src/ndp.c
++@@ -445,7 +445,7 @@ static void setup_addr_for_relaying(struct in6_addr *addr, struct interface *ifa
++ 	inet_ntop(AF_INET6, addr, ipbuf, sizeof(ipbuf));
++ 
++ 	avl_for_each_element(&interfaces, c, avl) {
++-		if (iface == c || c->ndp != MODE_RELAY)
+++		if (iface == c || c->ndp != MODE_RELAY || !c->master)
++ 			continue;
++ 
++ 		if (netlink_setup_proxy_neigh(addr, c->ifindex, add)) {
+diff --git a/package/network/services/odhcpd/patches/1008-ndp-keep-relaying-between-all-interfaces-without-a-m.patch b/package/network/services/odhcpd/patches/1008-ndp-keep-relaying-between-all-interfaces-without-a-m.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/odhcpd/patches/1008-ndp-keep-relaying-between-all-interfaces-without-a-m.patch
+@@ -0,0 +1,76 @@
++From fec1f0518e0aebde7421ff1f6076485f290bf75b Mon Sep 17 00:00:00 2001
++From: =?UTF-8?q?David=20H=C3=A4rdeman?= <david@hardeman.nu>
++Date: Sun, 15 Nov 2026 16:27:42 +0000
++Subject: [PATCH 08/11] ndp: keep relaying between all interfaces without a
++ master
++MIME-Version: 1.0
++Content-Type: text/plain; charset=UTF-8
++Content-Transfer-Encoding: 8bit
++
++NDP relay can be enabled on several interfaces without any of them being
++a master, e.g. to join two segments sharing a /64. Addresses learned on
++one of them are then proxied on all others.
++
++The previous commit only installs proxy entries on master interfaces,
++so such setups would get none at all. Only restrict the proxy entries to
++the master if there is one.
++
++Signed-off-by: David Härdeman <david@hardeman.nu>
++Link: https://github.com/openwrt/odhcpd/pull/440
++Signed-off-by: Robert Marko <robimarko@gmail.com>
++(cherry picked from commit d793a8a4775e261fb0302307a2e6a5c924d9c0d3)
++Link: https://github.com/openwrt/odhcpd/pull/472
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ src/ndp.c | 27 ++++++++++++++++++++++++++-
++ 1 file changed, 26 insertions(+), 1 deletion(-)
++
++diff --git a/src/ndp.c b/src/ndp.c
++index 7e95f27..d7a6a47 100644
++--- a/src/ndp.c
+++++ b/src/ndp.c
++@@ -41,6 +41,27 @@ static void handle_solicit(void *addr, void *data, size_t len,
++ 
++ static struct netevent_handler ndp_netevent_handler = { .cb = ndp_netevent_cb, };
++ 
+++/* Is ifindex the device of a master interface in NDP relay mode, or with
+++ * ifindex 0, is there any such master? The same device can carry several
+++ * logical interfaces (e.g. wan and wan6). */
+++static bool ndp_is_master_dev(int ifindex)
+++{
+++	struct interface *c;
+++
+++	avl_for_each_element(&interfaces, c, avl) {
+++		if ((!ifindex || c->ifindex == ifindex) &&
+++		    c->master && c->ndp == MODE_RELAY)
+++			return true;
+++	}
+++
+++	return false;
+++}
+++
+++static bool ndp_have_master(void)
+++{
+++	return ndp_is_master_dev(0);
+++}
+++
++ /* Initialize NDP-proxy */
++ int ndp_init(void)
++ {
++@@ -441,11 +462,15 @@ static void setup_addr_for_relaying(struct in6_addr *addr, struct interface *ifa
++ {
++ 	struct interface *c;
++ 	char ipbuf[INET6_ADDRSTRLEN];
+++	bool have_master = ndp_have_master();
++ 
++ 	inet_ntop(AF_INET6, addr, ipbuf, sizeof(ipbuf));
++ 
+++	/* With a master, addresses are only proxied there (downstream hosts
+++	 * reach everything else via the router); without one, between all
+++	 * relay interfaces as before */
++ 	avl_for_each_element(&interfaces, c, avl) {
++-		if (iface == c || c->ndp != MODE_RELAY || !c->master)
+++		if (iface == c || c->ndp != MODE_RELAY || (have_master && !c->master))
++ 			continue;
++ 
++ 		if (netlink_setup_proxy_neigh(addr, c->ifindex, add)) {
+diff --git a/package/network/services/odhcpd/patches/1009-ndp-don-t-learn-relay-addresses-on-master-interfaces.patch b/package/network/services/odhcpd/patches/1009-ndp-don-t-learn-relay-addresses-on-master-interfaces.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/odhcpd/patches/1009-ndp-don-t-learn-relay-addresses-on-master-interfaces.patch
+@@ -0,0 +1,64 @@
++From 9c5b08b0384043744b30633af5069df0fab1d10b Mon Sep 17 00:00:00 2001
++From: =?UTF-8?q?David=20H=C3=A4rdeman?= <david@hardeman.nu>
++Date: Sun, 15 Nov 2026 01:02:19 +0000
++Subject: [PATCH 09/11] ndp: don't learn relay addresses on master interfaces
++MIME-Version: 1.0
++Content-Type: text/plain; charset=UTF-8
++Content-Transfer-Encoding: 8bit
++
++Addresses and neighbours on a master interface are fed into
++setup_addr_for_relaying() and setup_route() like those downstream. Since
++relayed RAs clear the on-link flag of the upstream prefixes (76b2d00),
++hosts downstream send everything via the router and never resolve
++upstream addresses themselves, so none of this is needed.
++
++It is also harmful: when something upstream answers a solicitation for
++the address of a downstream host (e.g. an upstream ND proxy), the address
++becomes a reachable neighbour on the master. odhcpd then replaces the
++/128 route via the downstream interface with one via the master, and the
++router sends the traffic for that host upstream.
++
++Ignore address and neighbour events on the device of a master interface.
++The device is checked rather than the logical interface because netlink
++events are delivered to every logical interface on it (e.g. wan and
++wan6).
++
++Signed-off-by: David Härdeman <david@hardeman.nu>
++Link: https://github.com/openwrt/odhcpd/pull/440
++Signed-off-by: Robert Marko <robimarko@gmail.com>
++(cherry picked from commit 31b160d4c8eac4447785834feab190c5deab0e40)
++Link: https://github.com/openwrt/odhcpd/pull/472
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ src/ndp.c | 11 +++++++++++
++ 1 file changed, 11 insertions(+)
++
++diff --git a/src/ndp.c b/src/ndp.c
++index d7a6a47..0178324 100644
++--- a/src/ndp.c
+++++ b/src/ndp.c
++@@ -299,6 +299,10 @@ static void ndp_netevent_cb(unsigned long event, struct netevent_handler_info *i
++ 		netlink_dump_neigh_table(false);
++ 		_o_fallthrough;
++ 	case NETEV_ADDR6_ADD:
+++		/* Only addresses downstream are relayed to the master */
+++		if (ndp_is_master_dev(iface->ifindex))
+++			break;
+++
++ 		setup_addr_for_relaying(&info->addr.in6, iface, add);
++ 		break;
++ 	case NETEV_NEIGH6_DEL:
++@@ -314,6 +318,13 @@ static void ndp_netevent_cb(unsigned long event, struct netevent_handler_info *i
++ 			break;
++ 		}
++ 
+++		/* Neighbours on the master are reached via its on-link prefix.
+++		 * Learning them would add a /128 route via the master for an
+++		 * address that lives downstream whenever something upstream
+++		 * answers a solicitation for it (e.g. an upstream ND proxy). */
+++		if (ndp_is_master_dev(iface->ifindex))
+++			break;
+++
++ 		if (add &&
++ 		    !(info->neigh.state &
++ 		      (NUD_REACHABLE|NUD_STALE|NUD_DELAY|NUD_PROBE|NUD_PERMANENT|NUD_NOARP)))
+diff --git a/package/network/services/odhcpd/patches/1010-ndp-don-t-probe-the-master-for-downstream-solicitati.patch b/package/network/services/odhcpd/patches/1010-ndp-don-t-probe-the-master-for-downstream-solicitati.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/odhcpd/patches/1010-ndp-don-t-probe-the-master-for-downstream-solicitati.patch
+@@ -0,0 +1,48 @@
++From 63de8a7472fe341c4e19318edea6f69339247474 Mon Sep 17 00:00:00 2001
++From: =?UTF-8?q?David=20H=C3=A4rdeman?= <david@hardeman.nu>
++Date: Sun, 15 Nov 2026 01:02:19 +0000
++Subject: [PATCH 10/11] ndp: don't probe the master for downstream
++ solicitations
++MIME-Version: 1.0
++Content-Type: text/plain; charset=UTF-8
++Content-Transfer-Encoding: 8bit
++
++handle_solicit() pings the target of a solicitation on all other relay
++interfaces, so that the interface where the target lives learns it. For
++a solicitation received downstream, including every DAD, this probes the
++master, but neighbours learned there are not relayed anymore.
++
++Only probe interfaces which aren't masters. A solicitation from upstream
++still probes the interfaces downstream, which is how hosts there are
++found for inbound traffic.
++
++This drops the cross-segment duplicate address detection the probe
++provided. It was best effort at most, and it reported false duplicates
++whenever the upstream answered for an address it doesn't own.
++
++Signed-off-by: David Härdeman <david@hardeman.nu>
++Link: https://github.com/openwrt/odhcpd/pull/440
++Signed-off-by: Robert Marko <robimarko@gmail.com>
++(cherry picked from commit 2ff11d6b41d2bd53e6d5a2336694438e9b0e33a0)
++Link: https://github.com/openwrt/odhcpd/pull/472
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ src/ndp.c | 4 +++-
++ 1 file changed, 3 insertions(+), 1 deletion(-)
++
++diff --git a/src/ndp.c b/src/ndp.c
++index 0178324..3b3a3df 100644
++--- a/src/ndp.c
+++++ b/src/ndp.c
++@@ -436,8 +436,10 @@ static void handle_solicit(void *addr, void *data, size_t len,
++ 	if (is_self_sent && !iface->master)
++ 		return; /* Looped back */
++ 
+++	/* Look for the target downstream. Probing the master would only
+++	 * teach us about upstream neighbours, which are not relayed. */
++ 	avl_for_each_element(&interfaces, c, avl) {
++-		if (iface != c && c->ndp == MODE_RELAY &&
+++		if (iface != c && c->ndp == MODE_RELAY && !c->master &&
++ 				(ns_is_dad || !c->external))
++ 			ping6(&req->nd_ns_target, c);
++ 	}
+diff --git a/package/network/services/odhcpd/patches/1011-dhcpv4-build-the-captive-portal-option-once.patch b/package/network/services/odhcpd/patches/1011-dhcpv4-build-the-captive-portal-option-once.patch
+new file mode 100644
+--- /dev/null
++++ b/package/network/services/odhcpd/patches/1011-dhcpv4-build-the-captive-portal-option-once.patch
+@@ -0,0 +1,36 @@
++From f2d9ebda9e0c3c4d6c725157ea8f09587103a7c5 Mon Sep 17 00:00:00 2001
++From: Maxim Menshikov <maxim.menshikov@interpretica.io>
++Date: Wed, 2 Dec 2026 23:11:37 +0000
++Subject: [PATCH 11/11] dhcpv4: build the captive-portal option once
++
++The captive-portal option is built inside the loop over the client's
++requested options. A parameter request list that names option 114 more
++than once runs alloca() and memcpy() again on each repeat, though every
++pass writes the same iov slot and the option is sent only once. Build it
++once.
++
++Co-developed-by: Midair <assistant@midair.dev>
++Signed-off-by: Maxim Menshikov <maxim.menshikov@interpretica.io>
++Link: https://github.com/openwrt/odhcpd/pull/467
++Signed-off-by: Robert Marko <robimarko@gmail.com>
++(cherry picked from commit 68a28359bb2e0a0983365bd5be499d84952164e3)
++Link: https://github.com/openwrt/odhcpd/pull/472
++Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
++---
++ src/dhcpv4.c | 3 ++-
++ 1 file changed, 2 insertions(+), 1 deletion(-)
++
++diff --git a/src/dhcpv4.c b/src/dhcpv4.c
++index e80088d..c74f0c8 100644
++--- a/src/dhcpv4.c
+++++ b/src/dhcpv4.c
++@@ -1305,7 +1305,8 @@ void dhcpv4_handle_msg(void *src_addr, void *data, size_t len,
++ 
++ 		case DHCPV4_OPT_CAPTIVE_PORTAL:
++ 			size_t uri_len = iface->captive_portal_uri_len;
++-			if (uri_len == 0 || uri_len > UINT8_MAX)
+++			if (iov[IOV_CAPTIVE_PORTAL].iov_len || uri_len == 0 ||
+++			    uri_len > UINT8_MAX)
++ 				break;
++ 
++ 			uint8_t *buf = alloca(2 + uri_len);

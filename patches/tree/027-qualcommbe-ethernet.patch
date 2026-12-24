@@ -1,0 +1,140 @@
+qualcommbe: Ethernet fixes and kernel options
+
+Wakes the transmit queue of the ring that completed, stops an underflow of the
+error counters, and switches off pointer authentication, SVE and GCS, which the
+Cortex-A73 of these chips does not have.
+
+diff --git a/target/linux/qualcommbe/config-6.18 b/target/linux/qualcommbe/config-6.18
+--- a/target/linux/qualcommbe/config-6.18
++++ b/target/linux/qualcommbe/config-6.18
+@@ -22,13 +22,9 @@ CONFIG_ARCH_WANTS_NO_INSTR=y
+ CONFIG_ARCH_WANTS_THP_SWAP=y
+ CONFIG_ARM64=y
+ CONFIG_ARM64_4K_PAGES=y
+-CONFIG_ARM64_GCS=y
+ CONFIG_ARM64_PA_BITS=48
+ CONFIG_ARM64_PA_BITS_48=y
+ CONFIG_ARM64_PLATFORM_DEVICES=y
+-CONFIG_ARM64_PTR_AUTH=y
+-CONFIG_ARM64_PTR_AUTH_KERNEL=y
+-CONFIG_ARM64_SVE=y
+ CONFIG_ARM64_TAGGED_ADDR_ABI=y
+ CONFIG_ARM64_VA_BITS=39
+ CONFIG_ARM64_VA_BITS_39=y
+diff --git a/target/linux/qualcommbe/patches-6.18/0366-net-ethernet-qualcomm-ppe-prevent-tx-error-counter-underflow.patch b/target/linux/qualcommbe/patches-6.18/0366-net-ethernet-qualcomm-ppe-prevent-tx-error-counter-underflow.patch
+new file mode 100644
+--- /dev/null
++++ b/target/linux/qualcommbe/patches-6.18/0366-net-ethernet-qualcomm-ppe-prevent-tx-error-counter-underflow.patch
+@@ -0,0 +1,51 @@
++From e2866b8fd37af9b35d529930f1883f9a4c59a0b1 Mon Sep 17 00:00:00 2001
++From: Satoshi Ikeuchi <satosan.ikm@gmail.com>
++Date: Tue, 20 Oct 2026 22:32:01 +0900
++Subject: [PATCH] net: ethernet: qualcomm: ppe: prevent TX error counter
++ underflow
++
++XGMAC reports total and good TX frames through separate counters. If the
++good-frame count exceeds the total, unsigned subtraction wraps and reports
++almost U64_MAX TX errors. On the Arista C-460, the gap persisted while
++idle and grew after link down/up cycles, so read timing alone does not
++explain it.
++
++Read the counters consecutively to narrow the sampling gap and clamp the
++difference at zero to prevent wraparound. Preserve positive differences,
++subsequent GMAC error additions and unrelated statistics. The clamp does
++not correct a persistent offset or recover errors it may hide.
++
++Link: https://github.com/openwrt/openwrt/issues/26054
++Link: https://github.com/openwrt/openwrt/pull/26055#issuecomment-6904694860
++Signed-off-by: Satoshi Ikeuchi <satosan.ikm@gmail.com>
++
++--- a/drivers/net/ethernet/qualcomm/ppe/ppe_port.c
+++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_port.c
++@@ -493,6 +493,8 @@ void ppe_port_get_ethtool_stats(struct p
++ void ppe_port_get_stats64(struct ppe_port *ppe_port,
++ 			  struct rtnl_link_stats64 *s)
++ {
+++	u64 tx_good;
+++
++ 	s->multicast = ppe_port_xgmib_get(ppe_port, xgmib_rx_multicast_g);
++ 
++ 	s->rx_packets = s->multicast;
++@@ -500,6 +502,9 @@ void ppe_port_get_stats64(struct ppe_por
++ 	s->rx_packets += ppe_port_xgmib_get(ppe_port, xgmib_rx_broadcast_g);
++ 
++ 	s->tx_packets = ppe_port_xgmib_get(ppe_port, xgmib_tx_frames);
+++	tx_good = ppe_port_xgmib_get(ppe_port, xgmib_tx_frames_g);
+++	/* The good-frame count can exceed the total-frame count. */
+++	s->tx_errors = s->tx_packets > tx_good ? s->tx_packets - tx_good : 0;
++ 	s->rx_bytes = ppe_port_xgmib_get(ppe_port, xgmib_rx_bytes);
++ 	s->tx_bytes = ppe_port_xgmib_get(ppe_port, xgmib_tx_bytes);
++ 
++@@ -514,8 +519,6 @@ void ppe_port_get_stats64(struct ppe_por
++ 
++ 	s->tx_fifo_errors = ppe_port_xgmib_get(ppe_port,
++ 					       xgmib_tx_underflow_err);
++-	s->tx_errors = s->tx_packets -
++-		ppe_port_xgmib_get(ppe_port, xgmib_tx_frames_g);
++ 
++ 	if (ppe_port->gmib_stats) {
++ 		u64 *gsrc = ppe_port->gmib_stats;
+diff --git a/target/linux/qualcommbe/patches-6.18/0370-net-ethernet-qualcomm-edma-wake-the-Tx-queue-of-the-completed-ring.patch b/target/linux/qualcommbe/patches-6.18/0370-net-ethernet-qualcomm-edma-wake-the-Tx-queue-of-the-completed-ring.patch
+new file mode 100644
+--- /dev/null
++++ b/target/linux/qualcommbe/patches-6.18/0370-net-ethernet-qualcomm-edma-wake-the-Tx-queue-of-the-completed-ring.patch
+@@ -0,0 +1,56 @@
++From 607aa5f409c88d842af53193c7388ed3550acdd0 Mon Sep 17 00:00:00 2001
++From: Alex Rau <alex@retroduction.org>
++Date: Tue, 3 Nov 2026 22:40:00 +0100
++Subject: [PATCH] net: ethernet: qualcomm: edma: wake the Tx queue of the
++ completed ring
++
++edma_tx_complete() wakes the Tx queue numbered after the CPU that runs
++the completion, while the xmit path stops the queue of the skb queue
++mapping. With all Tx completion interrupts on one CPU, only that CPU's
++queue is ever woken; a queue of another CPU stays stopped forever once
++its ring was full, and all traffic mapped to it is lost.
++
++Port n uses the rings (n - 1) * num_possible_cpus() + q for its queue q,
++so wake the queue at the completion ring's index modulo the CPU count.
++
++Signed-off-by: Alex Rau <alex@retroduction.org>
++---
++ drivers/net/ethernet/qualcomm/ppe/edma_tx.c | 14 +++++++++++---
++ 1 file changed, 11 insertions(+), 3 deletions(-)
++
++--- a/drivers/net/ethernet/qualcomm/ppe/edma_tx.c
+++++ b/drivers/net/ethernet/qualcomm/ppe/edma_tx.c
++@@ -100,7 +100,7 @@ u32 edma_tx_complete(u32 work_to_do, str
++ 	struct edma_txcmpl_stats *txcmpl_stats = &txcmpl_ring->txcmpl_stats;
++ 	struct ppe_device *ppe_dev = edma_ctx->ppe_dev;
++ 	struct regmap *regmap = ppe_dev->regmap;
++-	u32 cons_idx, end_idx, data, cpu_id;
+++	u32 cons_idx, end_idx, data, cpu_id, queue_id;
++ 	struct device *dev = ppe_dev->dev;
++ 	u32 avail, count, txcmpl_errors;
++ 	struct edma_txcmpl_desc *txcmpl;
++@@ -212,14 +212,22 @@ u32 edma_tx_complete(u32 work_to_do, str
++ 	/* If tx_requeue_stop disabled (tx_requeue_stop = 0)
++ 	 * Fetch the tx queue of interface and check if it is stopped.
++ 	 * if queue is stopped and interface is up, wake up this queue.
+++	 *
+++	 * Wake the queue that this completion ring serves, not the queue of
+++	 * the CPU running the completion: the completion interrupts may all
+++	 * run on one CPU, and the queues of the other CPUs would then stay
+++	 * stopped. Port n uses the rings (n - 1) * num_possible_cpus() + q
+++	 * for its queue q (edma_cfg_tx_fill_per_port_tx_map()).
++ 	 */
++ 	if (unlikely(!edma_ctx->tx_requeue_stop)) {
++ 		cpu_id = smp_processor_id();
++-		nq = netdev_get_tx_queue(txcmpl_ring->napi.dev, cpu_id);
+++		queue_id = (txcmpl_ring - edma_ctx->txcmpl_rings) %
+++			   num_possible_cpus();
+++		nq = netdev_get_tx_queue(txcmpl_ring->napi.dev, queue_id);
++ 		if (unlikely(netif_tx_queue_stopped(nq)) &&
++ 		    netif_carrier_ok(txcmpl_ring->napi.dev)) {
++ 			dev_dbg(dev, "Waking queue number %d, for interface %s\n",
++-				cpu_id, txcmpl_ring->napi.dev->name);
+++				queue_id, txcmpl_ring->napi.dev->name);
++ 			__netif_tx_lock(nq, cpu_id);
++ 			netif_tx_wake_queue(nq);
++ 			__netif_tx_unlock(nq);

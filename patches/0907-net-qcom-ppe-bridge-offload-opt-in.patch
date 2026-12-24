@@ -7,44 +7,95 @@ parameter bridge_offload, off by default. With it off the ports never
 join a hardware bridge domain and no FDB entries are programmed, while
 routed flows can still be offloaded through the flowtable.
 
+The parameter can also be written until the first port joins a bridge:
+the driver loads in preinit, before the settings can be read.
+
 Signed-off-by: Timofey Maykov <itnitro@gmail.com>
 ---
 --- a/drivers/net/ethernet/qualcomm/ppe/ppe_bridge.c
 +++ b/drivers/net/ethernet/qualcomm/ppe/ppe_bridge.c
-@@ -17,6 +17,7 @@
+@@ -17,6 +17,9 @@
   * software ports (such as wireless interfaces) of the bridge.
   */
  
++#include <linux/kstrtox.h>
 +#include <linux/moduleparam.h>
++#include <linux/mutex.h>
  #include <linux/etherdevice.h>
  #include <linux/hashtable.h>
  #include <linux/if_bridge.h>
-@@ -1460,6 +1461,14 @@
+@@ -1460,6 +1463,60 @@ static int ppe_bridge_attr_set(struct ne
  	}
  }
  
-+/* Hardware bridging of the PPE ports is off unless asked for at load
-+ * time. The ports then stay parked and the software bridge forwards,
-+ * while routed flows can still be offloaded through the flowtable.
++/* Hardware bridging of the PPE ports is off unless asked for. The ports
++ * then stay parked and the software bridge forwards, while routed flows
++ * can still be offloaded through the flowtable.
++ *
++ * The driver may load before the root file system with the settings is
++ * there, so the choice can also be written later, until the first port
++ * joins a bridge. From then on it is fixed: the ports of a bridge must
++ * all be bridged in the same way.
 + */
 +static bool bridge_offload;
-+module_param(bridge_offload, bool, 0444);
++static bool bridge_offload_fixed;
++static DEFINE_MUTEX(bridge_offload_lock);
++
++static int bridge_offload_set(const char *val, const struct kernel_param *kp)
++{
++	bool on;
++	int ret;
++
++	ret = kstrtobool(val, &on);
++	if (ret)
++		return ret;
++
++	mutex_lock(&bridge_offload_lock);
++	if (on != bridge_offload) {
++		if (bridge_offload_fixed)
++			ret = -EBUSY;
++		else
++			bridge_offload = on;
++	}
++	mutex_unlock(&bridge_offload_lock);
++
++	return ret;
++}
++
++static const struct kernel_param_ops bridge_offload_ops = {
++	.set = bridge_offload_set,
++	.get = param_get_bool,
++};
++
++module_param_cb(bridge_offload, &bridge_offload_ops, &bridge_offload, 0644);
 +MODULE_PARM_DESC(bridge_offload, "Offload bridging of the PPE ports (default off)");
++
++static bool ppe_bridge_offload_enabled(void)
++{
++	bool on;
++
++	mutex_lock(&bridge_offload_lock);
++	bridge_offload_fixed = true;
++	on = bridge_offload;
++	mutex_unlock(&bridge_offload_lock);
++
++	return on;
++}
 +
  static int ppe_bridge_netdev_event(struct notifier_block *nb,
  				   unsigned long event, void *ptr)
  {
-@@ -1478,6 +1487,9 @@
+@@ -1478,6 +1535,9 @@ static int ppe_bridge_netdev_event(struc
  		if (!netif_is_bridge_master(info->upper_dev))
  			break;
  
-+		if (!bridge_offload)
++		if (!ppe_bridge_offload_enabled())
 +			break;
 +
  		if (info->linking)
  			ret = ppe_bridge_port_join(pb, dev, info->upper_dev,
  						   netdev_notifier_info_to_extack(&info->info));
-@@ -1572,6 +1584,9 @@
+@@ -1572,6 +1632,9 @@ static int ppe_bridge_fdb_event(struct n
  	struct ppe_bridge_fdb_work *fdb_work;
  	bool host_addr;
  

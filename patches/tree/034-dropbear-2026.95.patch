@@ -1,0 +1,149 @@
+dropbear: update to 2026.95
+
+As in OpenWrt's main branch.
+
+diff --git a/package/network/services/dropbear/Config.in b/package/network/services/dropbear/Config.in
+--- a/package/network/services/dropbear/Config.in
++++ b/package/network/services/dropbear/Config.in
+@@ -1061,6 +1061,7 @@ menu "Encryption options"
+ 
+ 	config DROPBEAR_ECC_384
+ 		bool "384-bit curve"
++		default y
+ 		help
+ 			This enables the following key exchange algorithm:
+ 			 * ecdh-sha2-nistp384
+@@ -1068,7 +1069,7 @@ menu "Encryption options"
+ 			This enables the following public key algorithm:
+ 			 * ecdsa-sha2-nistp384
+ 
+-			Default: disabled.
++			Default: enabled.
+ 
+ 	config DROPBEAR_ECC_521
+ 		bool "521-bit curve"
+diff --git a/package/network/services/dropbear/Makefile b/package/network/services/dropbear/Makefile
+--- a/package/network/services/dropbear/Makefile
++++ b/package/network/services/dropbear/Makefile
+@@ -8,14 +8,14 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=dropbear
+-PKG_VERSION:=2026.94
+-PKG_RELEASE:=2
++PKG_VERSION:=2026.95
++PKG_RELEASE:=1
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.bz2
+ PKG_SOURCE_URL:= \
+ 	https://matt.ucc.asn.au/dropbear/releases/ \
+ 	https://dropbear.nl/mirror/releases/
+-PKG_HASH:=e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81
++PKG_HASH:=931b8ed5e8f5493951af656bf0e52164e7cc49a073f8942fabb580472680ad36
+ 
+ PKG_LICENSE:=MIT
+ PKG_LICENSE_FILES:=LICENSE libtomcrypt/LICENSE libtommath/LICENSE
+diff --git a/package/network/services/dropbear/patches/100-pubkey_path.patch b/package/network/services/dropbear/patches/100-pubkey_path.patch
+--- a/package/network/services/dropbear/patches/100-pubkey_path.patch
++++ b/package/network/services/dropbear/patches/100-pubkey_path.patch
+@@ -43,7 +43,7 @@
+  /* process a pubkey auth request, sending success or failure message as
+   * appropriate */
+  void svr_auth_pubkey(int valid_user) {
+-@@ -463,16 +496,22 @@ out:
++@@ -424,16 +457,22 @@ out:
+  static char *authorized_keys_filepath() {
+  	size_t len = 0;
+  	char *pathname = NULL, *dir = NULL;
+@@ -69,20 +69,25 @@
+  	m_free(dir);
+  	return pathname;
+  }
+-@@ -576,11 +615,23 @@ out:
++@@ -537,11 +576,28 @@ out:
+   * When this path is inside the user's home dir it checks up to and including
+   * the home dir, otherwise it checks every path component. */
+  static int checkpubkeyperms() {
+ -	char *path = authorized_keys_filepath(), *sep = NULL;
+ +	char *path = NULL, *sep = NULL;
+- 	int ret = DROPBEAR_SUCCESS;
++ 	int ret = DROPBEAR_FAILURE;
+  
+ +	if (is_openwrt_defaults()) {
+ +		TRACE(("enter checkpubkeyperms/openwrt"))
+-+		if (checkfileperm(global_authkeys_dir) != DROPBEAR_SUCCESS) {
+++		path = authorized_keys_filepath();
+++		if (checkfileperm(path) != DROPBEAR_SUCCESS) {
+++			TRACE(("checkpubkeyperms: bad perm on %s", path))
+++		} else if (checkfileperm(global_authkeys_dir) != DROPBEAR_SUCCESS) {
+ +			TRACE(("checkpubkeyperms: bad perm on %s", global_authkeys_dir))
+-+			ret = DROPBEAR_FAILURE;
+++		} else {
+++			ret = DROPBEAR_SUCCESS;
+ +		}
+++		m_free(path);
+ +		TRACE(("leave checkpubkeyperms/openwrt"))
+ +		return ret;
+ +	}
+@@ -93,4 +98,4 @@
+ +
+  	/* Walk back up path checking permissions, stopping at either homedir,
+  	 * or root if the path is outside of the homedir. */
+- 	while ((sep = strrchr(path, '/')) != NULL) {
++ 	while (1) {
+diff --git a/package/network/services/dropbear/patches/130-ssh_ignore_x_args.patch b/package/network/services/dropbear/patches/130-ssh_ignore_x_args.patch
+--- a/package/network/services/dropbear/patches/130-ssh_ignore_x_args.patch
++++ b/package/network/services/dropbear/patches/130-ssh_ignore_x_args.patch
+@@ -1,6 +1,6 @@
+ --- a/src/cli-runopts.c
+ +++ b/src/cli-runopts.c
+-@@ -352,6 +352,10 @@ void cli_getopts(int argc, char ** argv)
++@@ -357,6 +357,10 @@ void cli_getopts(int argc, char ** argv)
+  				case 'z':
+  					opts.disable_ip_tos = 1;
+  					break;
+diff --git a/package/network/services/dropbear/patches/160-lto-jobserver.patch b/package/network/services/dropbear/patches/160-lto-jobserver.patch
+--- a/package/network/services/dropbear/patches/160-lto-jobserver.patch
++++ b/package/network/services/dropbear/patches/160-lto-jobserver.patch
+@@ -1,11 +1,11 @@
+ --- a/Makefile.in
+ +++ b/Makefile.in
+-@@ -222,17 +222,17 @@ dropbearkey: $(dropbearkeyobjs)
++@@ -213,17 +213,17 @@ dropbearkey: $(dropbearkeyobjs)
+  dropbearconvert: $(dropbearconvertobjs)
+  
+  dropbear: $(HEADERS) $(LIBTOM_DEPS) Makefile
+--	$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@ $(PLUGIN_LIBS)
+-+	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@ $(PLUGIN_LIBS)
++-	$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@
+++	+$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS) @CRYPTLIB@
+  
+  dbclient: $(HEADERS) $(LIBTOM_DEPS) Makefile
+ -	$(CC) $(LDFLAGS) -o $@$(EXEEXT) $($@objs) $(LIBTOM_LIBS) $(LIBS)
+@@ -22,7 +22,7 @@
+  
+  
+  # multi-binary compilation.
+-@@ -243,7 +243,7 @@ ifeq ($(MULTI),1)
++@@ -234,7 +234,7 @@ ifeq ($(MULTI),1)
+  endif
+  
+  dropbearmulti$(EXEEXT): $(HEADERS) $(MULTIOBJS) $(LIBTOM_DEPS) Makefile
+diff --git a/package/network/services/dropbear/patches/600-allow-blank-root-password.patch b/package/network/services/dropbear/patches/600-allow-blank-root-password.patch
+--- a/package/network/services/dropbear/patches/600-allow-blank-root-password.patch
++++ b/package/network/services/dropbear/patches/600-allow-blank-root-password.patch
+@@ -1,11 +1,12 @@
+ --- a/src/svr-auth.c
+ +++ b/src/svr-auth.c
+-@@ -122,7 +122,7 @@ void recv_msg_userauth_request() {
++@@ -122,7 +122,8 @@ void recv_msg_userauth_request() {
+  				AUTH_METHOD_NONE_LEN) == 0) {
+  		TRACE(("recv_msg_userauth_request: 'none' request"))
+  		if (valid_user
+ -				&& svr_opts.allowblankpass
+-+				&& (svr_opts.allowblankpass || !strcmp(ses.authstate.pw_name, "root"))
+++				&& (svr_opts.allowblankpass
+++					|| (!svr_opts.multiauthmethod && !strcmp(ses.authstate.pw_name, "root")))
+  				&& !svr_opts.noauthpass
+  				&& !(svr_opts.norootpass && ses.authstate.pw_uid == 0) 
+  				&& ses.authstate.pw_passwd[0] == '\0') 
