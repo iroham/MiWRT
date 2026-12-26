@@ -348,7 +348,8 @@ cmd_use() {
 
 	echo "Copying the current overlay across"
 	# a second time when something failed: a file may go while it is copied
-	errs="$(mktemp "${BE7000_RESET_TMP:-/tmp}/be7000-extroot-copy.XXXXXX")"
+	errs="$(mktemp "${BE7000_RESET_TMP:-/tmp}/be7000-extroot-copy.XXXXXX")" ||
+		use_failed "$before" "cannot write to /tmp"
 	if ! copy_overlay "$errs"; then
 		: > "$errs"
 		if ! copy_overlay "$errs"; then

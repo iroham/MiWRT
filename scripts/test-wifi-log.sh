@@ -76,6 +76,7 @@ fresh; flush 01; echo "$D:01 1970 daemon.notice hostapd: phy1-ap0: AP-DISABLED" 
 fresh; flush 01; pass; echo "$D:03 1970 daemon.notice hostapd: phy1-ap0: AP-DISABLED" >> "$T/log"; later; later; [ ! -e "$W" ] && [ ! -e "$N" ] || fail "a network that was switched off counts as a stall when its line comes later"
 # the plug is pulled before the next pass
 fresh; flush 01; pass; rm -f "$T/tmp/miwrt/rt.json"; : > "$T/log"; pass; [ -s "$W" ] && [ ! -e "$N" ] || fail "the record is lost with a restart"
+rm -f "$T/tmp/miwrt/rt.json"; : > "$N"; pass; [ -s "$W" ] && [ ! -e "$N" ] && [ ! -e "$W.1" ] || fail "an empty note takes the place of the record"
 fresh; echo "$D:01 1970 daemon.notice hostapd: phy1-ap0: DFS-RADAR-DETECTED freq=5500" >> "$T/log"; pass; flush 02; pass; later; [ ! -e "$W" ] || fail "moving away from radar counts as a stall"
 fresh; echo 900 > "$T/free"; flush 01; pass; later; [ ! -e "$W" ] || fail "writes although the storage is nearly full"; want 'stopped for a moment' 0 "names a record that is not there"
 echo 9000 > "$T/free"

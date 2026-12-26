@@ -440,6 +440,16 @@ grep -q 'could not be copied.*broken-file' "$TMP/out" || fail "use does not say 
 cmp -s "$LIVE/fstab" "$TMP/keep1" || fail "the settings are not as they were after a failed copy"
 no_leftovers "use (failed copy)"
 
+# no room in /tmp for the list of errors: undone as well
+world plain plain
+cp "$LIVE/fstab" "$TMP/keep1"
+mktemp() { case "$*" in *extroot-copy*) return 1 ;; esac; command mktemp "$@"; }
+use_run
+unset -f mktemp
+[ "$rc" != 0 ] && grep -q 'cannot write to /tmp' "$TMP/out" || fail "a full /tmp is not noticed: $(cat "$TMP/out")"
+cmp -s "$LIVE/fstab" "$TMP/keep1" || fail "the settings are not as they were with a full /tmp"
+no_leftovers "use (full /tmp)"
+
 # without --yes nothing happens
 world plain plain
 cp "$LIVE/fstab" "$TMP/keep1"

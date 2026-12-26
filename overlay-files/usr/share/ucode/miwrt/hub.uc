@@ -620,12 +620,16 @@ function note_wifi_log(reason) {
 	if (!length(text)) return false;
 	let now = localtime();
 	let head = sprintf('%04d-%02d-%02d %02d:%02d:%02d  %s\n%s\n', now.year, now.mon, now.mday, now.hour, now.min, now.sec, reason, read_trim('/etc/miwrt-release') ?? '');
-	return replace_file(WIFI_LOG_NEW, head + substr(text, -49152), true);
+	if (!replace_file(WIFI_LOG_NEW, head + substr(text, -49152), true)) return false;
+	// onto the flash now and not in half a minute: the plug may be pulled before that
+	system('sync >/dev/null 2>&1 &');
+	return true;
 }
 
 /* The record becomes the one to keep, the one before it moves to .1. */
 function keep_wifi_log() {
-	if (!stat(WIFI_LOG_NEW)) return false;
+	// empty: the power went before it was written
+	if (!(stat(WIFI_LOG_NEW)?.size > 0)) { unlink(WIFI_LOG_NEW); return false; }
 	if (stat(WIFI_LOG)) rename(WIFI_LOG, WIFI_LOG + '.1');
 	return !!rename(WIFI_LOG_NEW, WIFI_LOG);
 }
