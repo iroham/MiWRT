@@ -50,9 +50,9 @@ grep -q "data_root=$T/mnt/a/docker" "$T/calls" || fail "the disk was not set"
 mounts "$IN" "$A" "$B"; free mnt/a 500 mnt/b 3000 overlay 2000
 setup; said "$T/mnt/b/docker" "a full disk is taken instead of the one with room"
 mounts "$IN"; free overlay 2000
-setup --yes; [ $rc = 1 ] || fail "goes on without a disk"; said "No mounted disk" "no word about the missing disk"; untouched "without a disk"
+setup --yes; [ $rc = 1 ] || fail "goes on without a disk"; said "No mounted disk with ext4" "no word about the missing disk"; untouched "without a disk"
 mounts "$IN" "$A"; free mnt/a 500 overlay 2000
-setup --yes; said "No mounted disk" "a disk that is too small is taken"; untouched "disk too small"
+setup --yes; said "No mounted disk with ext4" "a disk that is too small is taken"; untouched "disk too small"
 mounts "$USB"; free overlay 50000
 setup --yes; [ $rc = 0 ] || fail "/overlay on a USB disk is not used"; grep -q "data_root=$T/overlay/docker" "$T/calls" || fail "the directory on the USB disk"
 mounts "$USB" "$A"; free overlay 50000 mnt/a 4000
@@ -62,6 +62,7 @@ E="/dev/sda1 on $T/mnt/a type exfat (rw)"
 mounts "$IN" "$E" "$B"; free mnt/a 90000 mnt/b 3000 overlay 2000
 setup; said "$T/mnt/b/docker" "an exFAT disk is suggested"
 setup --data-root "$T/mnt/a/docker" --yes; [ $rc = 1 ] || fail "an exFAT disk is used"; untouched "exFAT disk"
+mounts "$IN" "$E"; setup; said "cannot use exFAT" "does not say why the exFAT disk is passed over"
 # the programs do not fit
 mounts "$IN" "$A"; free mnt/a 5000 overlay 14
 setup --yes; [ $rc = 1 ] || fail "installs into a full /overlay"; said "14 MB are free" "no word about /overlay"; untouched "/overlay too small"

@@ -120,7 +120,7 @@ return view.extend({
 		btn.disabled = true;
 		return callCheck().then(function(res) {
 			if (res && res.ok === false)
-				ui.addNotification(null, E('p', res.error || _('не удалось проверить')), 'error');
+				ui.addNotification(null, E('p', [ res.error || _('не удалось проверить') ]), 'error');
 			return self.refresh();
 		}).finally(function() { btn.disabled = false; });
 	},
@@ -131,7 +131,7 @@ return view.extend({
 		box.disabled = true;
 		return callAutoSet(box.checked).then(function(res) {
 			if (res && res.ok === false)
-				ui.addNotification(null, E('p', res.error || _('Не получилось сохранить')), 'error');
+				ui.addNotification(null, E('p', [ res.error || _('Не получилось сохранить') ]), 'error');
 			return self.refresh();
 		}).finally(function() { box.disabled = false; });
 	},
@@ -152,7 +152,7 @@ return view.extend({
 		]);
 		var fail = function(msg) {
 			ui.hideModal();
-			ui.addNotification(null, E('p', msg || _('не удалось скачать образ')), 'error');
+			ui.addNotification(null, E('p', [ msg || _('не удалось скачать образ') ]), 'error');
 			btn.disabled = false;
 		};
 		var later = function(ms) { return new Promise(function(r) { window.setTimeout(r, ms); }); };

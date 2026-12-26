@@ -3,7 +3,7 @@
 // few changes the app can make (device names, paused devices, lights, restart).
 'use strict';
 
-import { readfile, writefile, popen, stat, lsdir, rename, mkdir, open, unlink, access } from 'fs';
+import { readfile, writefile, popen, stat, lsdir, rename, mkdir, open, unlink, access, readlink } from 'fs';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
 import * as digest from 'digest';
@@ -19,6 +19,8 @@ const SETTINGS = ETC + '/settings.json';
 const BLOCKED_NFT = ETC + '/blocked.nft';
 const WATCHDOG = ETC + '/watchdog.json';
 const WIFI_LOG = ETC + '/wifi-stall.log';
+// not in /etc/miwrt: a backup gives up when a file on its list goes away, and this one may
+const WIFI_LOG_NEW = '/etc/.miwrt-wifi-stall.new';
 const GROUPS = ETC + '/groups.json';
 const SCHEDULES = ETC + '/schedules.json';
 const USAGE = ETC + '/usage.json';
@@ -610,7 +612,7 @@ export function overlay_kb() {
 
 /* What the Wi-Fi and the kernel logged before a stall, kept over a restart: the log is in memory and
    holds a few hours. The last two are kept. They name devices by address, so only root reads them. */
-function keep_wifi_log(reason) {
+function note_wifi_log(reason) {
 	let free = overlay_kb();
 	if (free == null || free < 1024) return false;
 	// logread's own search sees the message without the program's name: the printed lines are searched
@@ -618,8 +620,14 @@ function keep_wifi_log(reason) {
 	if (!length(text)) return false;
 	let now = localtime();
 	let head = sprintf('%04d-%02d-%02d %02d:%02d:%02d  %s\n%s\n', now.year, now.mon, now.mday, now.hour, now.min, now.sec, reason, read_trim('/etc/miwrt-release') ?? '');
+	return replace_file(WIFI_LOG_NEW, head + substr(text, -49152), true);
+}
+
+/* The record becomes the one to keep, the one before it moves to .1. */
+function keep_wifi_log() {
+	if (!stat(WIFI_LOG_NEW)) return false;
 	if (stat(WIFI_LOG)) rename(WIFI_LOG, WIFI_LOG + '.1');
-	return replace_file(WIFI_LOG, head + substr(text, -49152), true);
+	return !!rename(WIFI_LOG_NEW, WIFI_LOG);
 }
 
 /* Alerts that only show up in the system log: radar on 5 GHz, a device that keeps failing to join, kernel trouble,
@@ -632,7 +640,9 @@ function log_alerts(rt, db) {
 	let lines = filter(raw, l => match(l, /^[A-Za-z]+ +[A-Za-z]+ +[0-9]+ [0-9:]+ [0-9]+ [a-z0-9]+\.[a-z]+ (hostapd|kernel): /) != null);
 	// Lines from before the first pass are history. So is everything after a change of the time zone: the
 	// log prints its old lines with the new time, and none of them would be recognised.
-	let zone = read_trim('/tmp/TZ') ?? '', start = 0;
+	let zone = (read_trim('/tmp/TZ') ?? '') + (readlink('/tmp/localtime') ?? ''), start = 0;
+	// a record nobody decided about: the router was restarted, perhaps because of what it is about
+	if (rt.log_mark == null && !rt.stall) keep_wifi_log();
 	if (rt.log_mark == null || (rt.log_zone ?? zone) != zone) start = length(lines);
 	else {
 		let i = rindex(lines, rt.log_mark);
@@ -668,9 +678,11 @@ function log_alerts(rt, db) {
 			rt.join_fail[m[1]] = j;
 			if (j.n >= 30) {
 				rt.join_fail[m[1]] = { since: now, n: 0 };
-				rt.join_said = filter(rt.join_said ?? [], t => now - t < 86400);
-				if (length(rt.join_said) >= 3) continue;
-				push(rt.join_said, now);
+				let said = {};
+				for (let k, t in rt.join_said ?? {}) if (now - t < 86400) said[k] = t;
+				rt.join_said = said;
+				if (said[m[1]] || length(said) >= 3) continue;
+				said[m[1]] = now;
 				let d = db[m[1]] ?? {};
 				add_alert('device', 'A device keeps failing to join Wi-Fi', `${d.custom_name ?? d.name ?? d.vendor ?? m[1]} tried ${j.n} times in the last hour. Weak signal or a faulty unit.`, 'info', 'joinfail-' + m[1], 86400);
 			}
@@ -678,13 +690,15 @@ function log_alerts(rt, db) {
 	}
 	// A radio that stopped sending: packets it could not get rid of, or a burst of answers that several
 	// devices did not receive. A network that is switched off, set anew or moved away from radar looks the
-	// same and is no fault, and its lines may come later: decided at the next pass.
+	// same and is no fault, and its lines may come later. So the record is written now, before somebody
+	// pulls the plug, and the next pass decides whether it stays.
 	if (!why && unanswered >= 10 && length(who) > 1) why = `${unanswered} answers to joining devices were not received`;
-	if (why && !rt.stall) rt.stall = { ts: now, why };
+	if (why && !rt.stall && (rt.wifi_changed ?? 0) < now - 60 && now - (rt.wifi_log_ts ?? 0) >= 21600 && note_wifi_log(why)) rt.stall = { ts: now };
 	if (rt.stall && now - rt.stall.ts >= 20) {
 		let s = rt.stall;
 		delete rt.stall;
-		if ((rt.wifi_changed ?? 0) < s.ts - 60 && now - (rt.wifi_log_ts ?? 0) >= 21600 && keep_wifi_log(s.why)) {
+		if ((rt.wifi_changed ?? 0) >= s.ts - 60) unlink(WIFI_LOG_NEW);
+		else if (keep_wifi_log()) {
 			rt.wifi_log_ts = now;
 			add_alert('radio', 'Wi-Fi stopped for a moment', `Devices may have lost the connection briefly. The log of that moment is kept in ${WIFI_LOG}, in case it happens again.`, 'info', 'wifi-stall', 21600);
 		}
@@ -716,7 +730,7 @@ function watchdog(s, rt) {
 	add_alert('radio', 'Restarting the router to bring Wi-Fi back', `Wi-Fi core ${stuck} crashed and did not recover. Automatic restart ${wd.count} of 3 today.`, 'critical', 'wd-reboot', 300);
 	system('logger -t miwrt-hubd "Wi-Fi core stuck, restarting the router"; (sleep 5; reboot) >/dev/null 2>&1 &');
 	// after the restart is on its way, so that nothing here can hold it up
-	try { if (keep_wifi_log(`Wi-Fi core ${stuck} did not come back, automatic restart ${wd.count} of 3`)) rt.wifi_log_ts = time(); } catch (e) { warn(`wifi log: ${e}\n`); }
+	try { if (note_wifi_log(`Wi-Fi core ${stuck} did not come back, automatic restart ${wd.count} of 3`) && keep_wifi_log()) rt.wifi_log_ts = time(); } catch (e) { warn(`wifi log: ${e}\n`); }
 }
 
 /* The router's lights off, or back the way they were. */

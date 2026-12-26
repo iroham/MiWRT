@@ -10,11 +10,11 @@ UCODE=${UCODE:-ucode}
 UCODE_LIB=${UCODE_LIB:-/usr/lib/ucode}
 T=$(mktemp -d "${TMPDIR:-/tmp}/wifilog.XXXXXX")
 trap 'rm -rf "$T"' EXIT HUP INT TERM
-A="$T/etc/miwrt/alerts.jsonl"; W="$T/etc/miwrt/wifi-stall.log"
+A="$T/etc/miwrt/alerts.jsonl"; W="$T/etc/miwrt/wifi-stall.log"; N="$T/etc/.miwrt-wifi-stall.new"
 fail() { echo "FAIL: $*" >&2; cat "$A" >&2 2>/dev/null; exit 1; }
 mkdir -p "$T/lib/miwrt" "$T/etc/miwrt" "$T/tmp/miwrt" "$T/bin"
 # the two functions are not exported; the pass around them needs a whole router
-sed "s#/etc/#$T/etc/#g; s#'/etc/miwrt'#'$T/etc/miwrt'#; s#'/tmp/miwrt'#'$T/tmp/miwrt'#; s#'/tmp/TZ'#'$T/tmp/TZ'#; s#^function log_alerts(#export &#; s#^function watchdog(#export &#; s#^export function function#export function#; s#^export function \(log_alerts\|watchdog\)(#export function \1(#" "$ROOT/overlay-files/usr/share/ucode/miwrt/hub.uc" |
+sed "s#/etc/#$T/etc/#g; s#'/etc/miwrt'#'$T/etc/miwrt'#; s#'/tmp/miwrt'#'$T/tmp/miwrt'#; s#'/tmp/TZ'#'$T/tmp/TZ'#; s#'/tmp/localtime'#'$T/tmp/localtime'#; s#^function log_alerts(#export &#; s#^function watchdog(#export &#; s#^export function function#export function#; s#^export function \(log_alerts\|watchdog\)(#export function \1(#" "$ROOT/overlay-files/usr/share/ucode/miwrt/hub.uc" |
 	awk '/^export function (log_alerts|watchdog)\(/ { f = 1 } f && /^}$/ { print "};"; f = 0; next } { print }' > "$T/lib/miwrt/hub.uc"
 echo "export function connect() { return { call: () => ({}), disconnect: () => null, error: () => null }; };" > "$T/lib/ubus.uc"
 echo "export function cursor() { return { get: () => null, foreach: () => null, load: () => null }; };" > "$T/lib/uci.uc"
@@ -36,14 +36,16 @@ later() { run "if (rt.stall) rt.stall.ts -= 30; if (rt.wifi_changed) rt.wifi_cha
 said() { [ -e "$A" ] || { echo 0; return; }; grep -c "$1" "$A" || true; }
 want() { [ "$(said "$1")" = "$2" ] || fail "$3 ('$1' $(said "$1") times instead of $2)"; }
 D="Thu Jan  1 10:00"
-fresh() { rm -f "$A" "$W" "$W.1" "$T/tmp/miwrt/rt.json"; echo "$D:00 1970 daemon.info hostapd: phy0-ap0: start" > "$T/log"; echo "$D:00 1970 daemon.info hostapd: phy0-ap0: radar detected long ago" >> "$T/log"; pass; }
+fresh() { rm -f "$A" "$W" "$W.1" "$N" "$T/tmp/miwrt/rt.json"; echo "$D:00 1970 daemon.info hostapd: phy0-ap0: start" > "$T/log"; echo "$D:00 1970 daemon.info hostapd: phy0-ap0: radar detected long ago" >> "$T/log"; pass; }
 flush() { echo "$D:$1 1970 kern.warn kernel: [  12.3] ath12k_wifi7_pci 0002:01:00.0: failed to flush transmit queue, data pkts pending 13" >> "$T/log"; }
 noack() { echo "$D:$1 1970 daemon.notice hostapd: phy1-ap0: STA 02:00:00:00:00:0$2 IEEE 802.11: did not acknowledge ${3:-authentication} response" >> "$T/log"; }
 
 # a quiet start: nothing the search finds is in the log yet, and the first event counts
 rm -f "$A"; echo "$D:00 1970 daemon.info hostapd: phy0-ap0: start" > "$T/log"; pass; pass
 echo "$D:01 1970 daemon.notice hostapd: phy1-ap0: DFS-RADAR-DETECTED freq=5500" >> "$T/log"; pass; want 'Radar detected' 1 "the first event after a quiet start is lost"
-echo MSK-3 > "$T/tmp/TZ"; sed -i 's/ 10:00/ 13:00/' "$T/log"; run "rt.last_alert = {}; hub.log_alerts(rt, {})"; rm -f "$A"; pass; want radar 0 "old lines are reported again after a change of the time zone"
+zone() { rm -f "$A"; sed -i "s/ $1:00/ $2:00/; s/ $1:01/ $2:01/" "$T/log"; pass; want radar 0 "old lines are reported again after a change of the time zone ($3)"; }
+echo MSK-3 > "$T/tmp/TZ"; zone 10 13 "/tmp/TZ"
+rm -f "$T/tmp/TZ"; ln -s /usr/share/zoneinfo/UTC "$T/tmp/localtime"; pass; ln -sf /usr/share/zoneinfo/Asia/Dubai "$T/tmp/localtime"; zone 13 17 "zoneinfo"; rm -f "$T/tmp/localtime"
 echo UTC0 > "$T/tmp/TZ"
 
 fresh; want radar 0 "a line from before the start is reported"
@@ -54,12 +56,14 @@ fresh; echo "$D:03 1970 daemon.info dnsmasq-dhcp: x hostapd: kernel: Oops: forge
 echo "$D:04 1970 kern.warn kernel: [ 1.0] Oops[#1]:" >> "$T/log"; pass; want 'kernel error' 1 "a kernel error of the AC2100 (MIPS) is not reported"
 i=0; while [ $i -lt 30 ]; do noack 04 1; i=$((i + 1)); done; pass; want 'keeps failing to join' 1 "a device that cannot join is not reported"
 later; [ ! -e "$W" ] || fail "one device with a weak signal counts as a stall"
+# one device that keeps failing does not use up what others may report
+fresh; for k in 1 1 1 1 2 3; do i=0; while [ $i -lt 30 ]; do noack 05 $k; i=$((i + 1)); done; pass; done; want 'keeps failing to join' 3 "one device hides the others"
 # made-up addresses: few alerts, and not all of them are remembered
 fresh; awk -v d="$D" 'BEGIN { for (a = 0; a < 150; a++) for (i = 0; i < 30; i++) printf "%s:05 1970 daemon.notice hostapd: phy1-ap0: STA 02:00:00:00:%02x:%02x IEEE 802.11: did not acknowledge authentication response\n", d, a / 256, a % 256 }' >> "$T/log"; pass
 want 'keeps failing to join' 3 "made-up addresses flood the alerts"
 run "if (length(rt.join_fail) > 100) { warn('x'); hub.add_alert('t', 'too many remembered', '', 'info', 'x', 1); }"; want 'too many remembered' 0 "every made-up address is remembered"
 
-fresh; echo "$D:01 1970 daemon.info dnsmasq: secret-name.example" >> "$T/log"; flush 02; pass; [ ! -e "$W" ] || fail "decides before the rest of the lines can be there"; later
+fresh; echo "$D:01 1970 daemon.info dnsmasq: secret-name.example" >> "$T/log"; flush 02; pass; [ -s "$N" ] || fail "nothing is written until the next pass"; [ ! -e "$W" ] || fail "decides before the rest of the lines can be there"; later; [ ! -e "$N" ] || fail "the first note stays"
 want 'stopped for a moment' 1 "a stall is not reported"; [ -s "$W" ] || fail "no record of the stall"
 grep -q 'failed to flush' "$W" && grep -q '9.9.9' "$W" && grep -q 'could not send' "$W" || fail "the record is not complete"
 ! grep -q secret-name "$W" || fail "the record holds more than Wi-Fi and kernel lines"
@@ -69,7 +73,9 @@ run "rt.wifi_log_ts = 1"; flush 04; pass; later; [ -e "$W.1" ] || fail "the olde
 
 fresh; i=0; while [ $i -lt 6 ]; do noack 01 1; noack 01 2 association; i=$((i + 1)); done; pass; later; [ -s "$W" ] || fail "a burst of lost answers is not taken for a stall"
 fresh; flush 01; echo "$D:01 1970 daemon.notice hostapd: phy1-ap0: AP-DISABLED" >> "$T/log"; pass; later; [ ! -e "$W" ] || fail "a network that was switched off counts as a stall"
-fresh; flush 01; pass; echo "$D:03 1970 daemon.notice hostapd: phy1-ap0: AP-DISABLED" >> "$T/log"; later; later; [ ! -e "$W" ] || fail "a network that was switched off counts as a stall when its line comes later"
+fresh; flush 01; pass; echo "$D:03 1970 daemon.notice hostapd: phy1-ap0: AP-DISABLED" >> "$T/log"; later; later; [ ! -e "$W" ] && [ ! -e "$N" ] || fail "a network that was switched off counts as a stall when its line comes later"
+# the plug is pulled before the next pass
+fresh; flush 01; pass; rm -f "$T/tmp/miwrt/rt.json"; : > "$T/log"; pass; [ -s "$W" ] && [ ! -e "$N" ] || fail "the record is lost with a restart"
 fresh; echo "$D:01 1970 daemon.notice hostapd: phy1-ap0: DFS-RADAR-DETECTED freq=5500" >> "$T/log"; pass; flush 02; pass; later; [ ! -e "$W" ] || fail "moving away from radar counts as a stall"
 fresh; echo 900 > "$T/free"; flush 01; pass; later; [ ! -e "$W" ] || fail "writes although the storage is nearly full"; want 'stopped for a moment' 0 "names a record that is not there"
 echo 9000 > "$T/free"

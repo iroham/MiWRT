@@ -82,7 +82,7 @@ return view.extend({
 	look: function(slot, what, act) {
 		return L.resolveDefault(callInfo(slot), {}).then(L.bind(function(r) {
 			if (r.error) {
-				L.dom.content(what, r.error);
+				L.dom.content(what, [ r.error ]);
 				return;
 			}
 			var k = (KIND[r.kind] || KIND.unknown)();
@@ -140,7 +140,7 @@ return view.extend({
 		if (st.error || st.current == null || st.current < 0)
 			return E('div', { 'class': 'cbi-map' }, [
 				E('h2', {}, _('Слоты')),
-				E('p', { 'class': 'alert-message warning' }, st.error || _('Не удалось определить текущий слот.'))
+				E('p', { 'class': 'alert-message warning' }, [ st.error || _('Не удалось определить текущий слот.') ])
 			]);
 
 		var flags = [
@@ -185,7 +185,7 @@ return view.extend({
 		var oth = 1 - st.current;
 
 		if (!ss || ss.error) {
-			body.appendChild(E('p', { 'class': 'bs-note' }, (ss && ss.error) || _('Не удалось узнать состояние.')));
+			body.appendChild(E('p', { 'class': 'bs-note' }, [ (ss && ss.error) || _('Не удалось узнать состояние.') ]));
 			return E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Второй слот под пакеты')), body ]);
 		}
 
@@ -256,7 +256,7 @@ return view.extend({
 	cancelPending: function() {
 		return L.resolveDefault(callJob('cancel', ''), {}).then(function(r) {
 			if (!r || !r.ok)
-				ui.addNotification(null, E('p', {}, (r && r.error) || _('не получилось')), 'error');
+				ui.addNotification(null, E('p', {}, [ (r && r.error) || _('не получилось') ]), 'error');
 			window.location.reload();
 		});
 	},

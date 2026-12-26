@@ -37,7 +37,7 @@ return view.extend({
 	toggle: function(what, on) {
 		return callSet(what, on).then(function(r) {
 			if (!r || !r.ok) {
-				ui.addNotification(null, E('p', (r && r.output) || _('Не удалось применить')), 'danger');
+				ui.addNotification(null, E('p', [ (r && r.output) || _('Не удалось применить') ]), 'danger');
 				return;
 			}
 			window.location.reload();

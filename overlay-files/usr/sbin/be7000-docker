@@ -239,9 +239,9 @@ cmd_setup() {
 	if [ -n "$want" ]; then
 		dr="$want"
 	else
-		dr="$(suggest_data_root)" || die "$(t "Не нашёл подключённого диска со свободным местом от ${MIN_FREE_MB} МБ.
-Подключите диск, смонтируйте его и укажите путь: be7000-docker setup --data-root /mnt/sda1/docker" "No mounted disk with at least ${MIN_FREE_MB} MB free found.
-Plug in a disk, mount it and give the path: be7000-docker setup --data-root /mnt/sda1/docker" "没有找到至少有 ${MIN_FREE_MB} MB 可用空间的已挂载磁盘。
+		dr="$(suggest_data_root)" || die "$(t "Не нашёл подключённого диска с ext4 (или btrfs, xfs, f2fs) и свободным местом от ${MIN_FREE_MB} МБ. exFAT и NTFS для Docker не подходят.
+Подключите диск, смонтируйте его и укажите путь: be7000-docker setup --data-root /mnt/sda1/docker" "No mounted disk with ext4 (or btrfs, xfs, f2fs) and at least ${MIN_FREE_MB} MB free found. Docker cannot use exFAT or NTFS.
+Plug in a disk, mount it and give the path: be7000-docker setup --data-root /mnt/sda1/docker" "没有找到使用 ext4（或 btrfs、xfs、f2fs）且至少有 ${MIN_FREE_MB} MB 可用空间的已挂载磁盘。Docker 不能使用 exFAT 或 NTFS。
 请连接并挂载磁盘，然后指定路径: be7000-docker setup --data-root /mnt/sda1/docker")"
 	fi
 

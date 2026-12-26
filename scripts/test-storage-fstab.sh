@@ -432,11 +432,11 @@ grep -q "Docker's images and volumes stay" "$TMP/out" || fail "no word about Doc
 # a copy that is not complete is not used
 world plain plain
 cp "$LIVE/fstab" "$TMP/keep1"
-cp() { case "$1" in -af) return 1 ;; esac; command cp "$@"; }
+cp() { case "$1" in -af) echo "cp: broken-file: I/O error" >&2; return 1 ;; esac; command cp "$@"; }
 use_run
 unset -f cp
 [ "$rc" != 0 ] || fail "use went on after a failed copy"
-grep -q 'could not be copied' "$TMP/out" || fail "use does not say that the copy failed: $(cat "$TMP/out")"
+grep -q 'could not be copied.*broken-file' "$TMP/out" || fail "use does not say that the copy failed: $(cat "$TMP/out")"
 cmp -s "$LIVE/fstab" "$TMP/keep1" || fail "the settings are not as they were after a failed copy"
 no_leftovers "use (failed copy)"
 

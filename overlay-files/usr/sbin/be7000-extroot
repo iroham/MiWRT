@@ -275,19 +275,19 @@ cmd_status_json() {
 
 # What /overlay holds, to the disk at $MNT: upper/ and the marks beside it.
 # Not work/, which belongs to the overlay in use, and not Docker's images,
-# which can be larger than the disk.
+# which can be larger than the disk. $1: a file for what cp complains about.
 copy_overlay() {
 	local from=/overlay p rc=0
 	for p in "$from"/* "$from"/.[!.]*; do
 		[ -e "$p" ] || [ -L "$p" ] || continue
 		case "${p##*/}" in work|docker) continue ;; esac
-		cp -af "$p" "$MNT"/ || rc=1
+		cp -af "$p" "$MNT"/ 2>> "$1" || rc=1
 	done
 	return $rc
 }
 
 cmd_use() {
-	local dev="$1" yes="$2" do_reboot="$3" expect="$4" uuid before delay
+	local dev="$1" yes="$2" do_reboot="$3" expect="$4" uuid before delay errs why
 	be7000_factory_reset_pending && die "factory reset is pending; extroot changes are deferred"
 	[ -n "$dev" ] || die "usage: be7000-extroot use <device> [--expect <id>] [--yes] [--reboot]"
 	[ -b "$dev" ] || die "$dev is not a block device"
@@ -348,8 +348,16 @@ cmd_use() {
 
 	echo "Copying the current overlay across"
 	# a second time when something failed: a file may go while it is copied
-	copy_overlay || copy_overlay || use_failed "$before" "the settings could not be copied to $dev (is the disk too small?)"
-	[ ! -d /overlay/docker ] || echo "Docker's images and volumes stay on the old disk, in docker/"
+	errs="$(mktemp "${BE7000_RESET_TMP:-/tmp}/be7000-extroot-copy.XXXXXX")"
+	if ! copy_overlay "$errs"; then
+		: > "$errs"
+		if ! copy_overlay "$errs"; then
+			why="$(head -n 3 "$errs")"; rm -f "$errs"
+			use_failed "$before" "the settings could not be copied to $dev: $why"
+		fi
+	fi
+	rm -f "$errs"
+	[ ! -d /overlay/docker ] || echo "Docker's images and volumes stay on the old disk, in docker/. After the restart Docker starts empty until they are moved by hand."
 	# "the router is running": the restart that follows removes it only here,
 	# and the copy would make the next start look like one after a crash
 	rm -f "$MNT/upper/etc/.miwrt_running"
