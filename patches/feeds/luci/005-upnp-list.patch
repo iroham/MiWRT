@@ -1,0 +1,90 @@
+luci-app-upnp: list the forwardings of miniupnpd 2.3.14
+
+It writes its rules in another form ("ip protocol tcp tcp dport 8080 counter
+... dnat ip to") and the lease file has the remote host as its third field.
+The page and the box on the overview looked for the older form and stayed
+empty; the forwardings themselves worked. Rules of the older form are still
+read. OpenWrt's cb23776c88 takes the counter only. The name of the device is
+shown as text.
+
+diff --git a/applications/luci-app-upnp/root/usr/share/rpcd/ucode/luci.upnp b/applications/luci-app-upnp/root/usr/share/rpcd/ucode/luci.upnp
+--- a/applications/luci-app-upnp/root/usr/share/rpcd/ucode/luci.upnp
++++ b/applications/luci-app-upnp/root/usr/share/rpcd/ucode/luci.upnp
+@@ -25,16 +25,17 @@
+ 
+ 			if (leasefile) {
+ 				for (let line = leasefile.read('line'); length(line); line = leasefile.read('line')) {
+-					const record = split(line, ':', 6);
++					// PROTO:eport:rhost:iaddr:iport:timestamp:desc
++					const record = split(line, ':', 7);
+ 
+-					if (length(record) == 6) {
++					if (length(record) == 7) {
+ 						push(leases, {
+ 							proto: uc(record[0]),
+ 							extport: +record[1],
+-							intaddr: arrtoip(iptoarr(record[2])),
+-							intport: +record[3],
+-							expires: record[4] - timelocal(localtime()),
+-							description: trim(record[5])
++							intaddr: arrtoip(iptoarr(record[3])),
++							intport: +record[4],
++							expires: record[5] - timelocal(localtime()),
++							description: trim(record[6])
+ 						});
+ 					}
+ 				}
+@@ -67,15 +68,15 @@
+ 
+ 			if (nft) {
+ 				for (let line = nft.read('line'), num = 1; length(line); line = nft.read('line')) {
+-					let m = match(line, /^\t\tiif ".+" @nh,72,8 (0x6|0x11) th dport ([0-9]+) dnat ip to ([0-9.]+):([0-9]+)/);
++					let m = match(line, /^\t\tiif(name)? "[^"]+" (meta nfproto ipv4 )?(ip saddr [0-9.]+ )?(@nh,72,8 (0x6|0x11) th|(ip protocol (tcp|udp) )?(tcp|udp|th)) dport ([0-9]+) (counter packets [0-9]+ bytes [0-9]+ )?dnat ip to ([0-9.]+):([0-9]+)/);
+ 
+ 					if (m) {
+ 						push(rules, {
+ 							num: `${num}`,
+-							proto: (m[1] == '0x6') ? 'TCP' : 'UDP',
+-							extport: +m[2],
+-							intaddr: arrtoip(iptoarr(m[3])),
+-							intport: +m[4],
++							proto: (m[5] == '0x6' || m[7] == 'tcp' || m[8] == 'tcp') ? 'TCP' : 'UDP',
++							extport: +m[9],
++							intaddr: arrtoip(iptoarr(m[11])),
++							intport: +m[12],
+ 							descr: ''
+ 						});
+ 
+diff --git a/applications/luci-app-upnp/htdocs/luci-static/resources/view/upnp/upnp.js b/applications/luci-app-upnp/htdocs/luci-static/resources/view/upnp/upnp.js
+--- a/applications/luci-app-upnp/htdocs/luci-static/resources/view/upnp/upnp.js
++++ b/applications/luci-app-upnp/htdocs/luci-static/resources/view/upnp/upnp.js
+@@ -52,7 +52,7 @@
+ 				'';
+ 
+ 			return [
+-				rule.host_hint || _('Unknown'),
++				[ rule.host_hint || _('Unknown') ],
+ 				rule.intaddr,
+ 				rule.intport,
+ 				rule.extport,
+@@ -103,7 +103,7 @@
+ 
+ 			var rows = rules.map(function(rule) {
+ 				return [
+-					rule.host_hint || _('Unknown'),
++					[ rule.host_hint || _('Unknown') ],
+ 					rule.intaddr,
+ 					rule.intport,
+ 					rule.extport,
+diff --git a/applications/luci-app-upnp/htdocs/luci-static/resources/view/status/include/80_upnp.js b/applications/luci-app-upnp/htdocs/luci-static/resources/view/status/include/80_upnp.js
+--- a/applications/luci-app-upnp/htdocs/luci-static/resources/view/status/include/80_upnp.js
++++ b/applications/luci-app-upnp/htdocs/luci-static/resources/view/status/include/80_upnp.js
+@@ -63,7 +63,7 @@
+ 				'';
+ 
+ 			return [
+-				rule.host_hint || _('Unknown'),
++				[ rule.host_hint || _('Unknown') ],
+ 				rule.intaddr,
+ 				rule.intport,
+ 				rule.extport,

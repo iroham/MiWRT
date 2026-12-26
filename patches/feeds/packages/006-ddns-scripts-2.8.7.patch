@@ -1,0 +1,1457 @@
+ddns-scripts: 2.8.7
+
+As in the packages feed's master branch. A crafted DNS answer could run
+commands as root when bind-host, knot-host or drill is installed
+(GHSA-69pg-g68q-w734).
+
+diff --git a/net/ddns-scripts/Makefile b/net/ddns-scripts/Makefile
+index 100f1b7c3..851a6ce2f 100644
+--- a/net/ddns-scripts/Makefile
++++ b/net/ddns-scripts/Makefile
+@@ -7,8 +7,8 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=ddns-scripts
+-PKG_VERSION:=2.8.4
+-PKG_RELEASE:=8
++PKG_VERSION:=2.8.7
++PKG_RELEASE:=6
+ 
+ PKG_LICENSE:=GPL-2.0
+ 
+@@ -25,7 +25,7 @@ endef
+ define Package/ddns-scripts
+   $(call Package/ddns-scripts/Default)
+   TITLE:=Dynamic DNS Client scripts (with IPv6 support)
+-  DEPENDS:=+ddns-scripts-services +resolveip +ip
++  DEPENDS:=+ddns-scripts-services +resolveip +ip +@BUSYBOX_CONFIG_ASH_BASH_COMPAT
+ endef
+ 
+ define Package/ddns-scripts/description
+@@ -246,22 +246,6 @@ define Package/ddns-scripts-route53/description
+ endef
+ 
+ 
+-define Package/ddns-scripts-cnkuai
+-  $(call Package/ddns-scripts/Default)
+-  TITLE:=CnKuai API
+-  DEPENDS:=ddns-scripts +curl +giflib-utils
+-  PROVIDES:=ddns-scripts_cnkuai_cn
+-endef
+-
+-define Package/ddns-scripts-cnkuai/description
+-  Dynamic DNS Client scripts extension for 'cnkuai.cn'.
+-  It requires:
+-  'option username' to be a valid CnKuai control panel id
+-  'option password' to be the matching CnKuai control panel password
+-  'option domain' to contain the domain
+-endef
+-
+-
+ define Package/ddns-scripts-gandi
+   $(call Package/ddns-scripts/Default)
+   TITLE:=Gandi API (Deprecated)
+@@ -408,6 +392,24 @@ define Package/ddns-scripts-porkbun/description
+ 	'option domain' to be the FQDN for which to configure DDNS
+ endef
+ 
++define Package/ddns-scripts-dnsimple
++  $(call Package/ddns-scripts/Default)
++  TITLE:=Extension for dnsimple.com API v2
++  DEPENDS:=ddns-scripts +curl
++  PROVIDES:=ddns-scripts_dnsimple.com-v2
++endef
++
++define Package/ddns-scripts-dnsimple/description
++  Dynamic DNS Client scripts extension for dnsimple.com API v2 (requires curl)
++  Required:
++  'option lookup_host' to be your hostname to update e.g. my.host.example.com
++  'option username' to be your DNSimple numerical account ID
++  'option password' to be a DNSimple API token
++  'option domain' to be the DNSimple DNS Zone ID e.g. example.com
++  Optional Parameters:
++  'option param_opt' must be an existing DNS record ID, saves 1 API call
++endef
++
+ define Package/ddns-scripts-huaweicloud
+   $(call Package/ddns-scripts/Default)
+   TITLE:=Extension for huaweicloud.com API
+@@ -500,7 +502,6 @@ define Package/ddns-scripts-services/install
+ 	rm $(1)/usr/share/ddns/default/bind-nsupdate.json
+ 	rm $(1)/usr/share/ddns/default/blazingfast.io.json
+ 	rm $(1)/usr/share/ddns/default/route53-v1.json
+-	rm $(1)/usr/share/ddns/default/cnkuai.cn.json
+ 	rm $(1)/usr/share/ddns/default/gandi.net.json
+ 	rm $(1)/usr/share/ddns/default/gandi.net-v2.json
+ 	rm $(1)/usr/share/ddns/default/beget.com.json
+@@ -510,6 +511,7 @@ define Package/ddns-scripts-services/install
+ 	rm $(1)/usr/share/ddns/default/ns1.com.json
+ 	rm $(1)/usr/share/ddns/default/one.com.json
+ 	rm $(1)/usr/share/ddns/default/porkbun.com-v3.json
++	rm $(1)/usr/share/ddns/default/dnsimple.com-v2.json
+ 	rm $(1)/usr/share/ddns/default/huaweicloud.com.json
+ 	rm $(1)/usr/share/ddns/default/aliyun.com.json
+ 	rm $(1)/usr/share/ddns/default/servercow.de.json
+@@ -805,25 +807,6 @@ exit 0
+ endef
+ 
+ 
+-define Package/ddns-scripts-cnkuai/install
+-	$(INSTALL_DIR) $(1)/usr/lib/ddns
+-	$(INSTALL_BIN) ./files/usr/lib/ddns/update_cnkuai_cn.sh \
+-		$(1)/usr/lib/ddns
+-
+-	$(INSTALL_DIR) $(1)/usr/share/ddns/default
+-	$(INSTALL_DATA) ./files/usr/share/ddns/default/cnkuai.cn.json \
+-		$(1)/usr/share/ddns/default
+-endef
+-
+-define Package/ddns-scripts-cnkuai/prerm
+-#!/bin/sh
+-if [ -z "$${IPKG_INSTROOT}" ]; then
+-	/etc/init.d/ddns stop
+-fi
+-exit 0
+-endef
+-
+-
+ define Package/ddns-scripts-gandi/install
+ 	$(INSTALL_DIR) $(1)/usr/lib/ddns
+ 	$(INSTALL_BIN) ./files/usr/lib/ddns/update_gandi_net.sh \
+@@ -992,6 +975,25 @@ exit 0
+ endef
+ 
+ 
++define Package/ddns-scripts-dnsimple/install
++	$(INSTALL_DIR) $(1)/usr/lib/ddns
++	$(INSTALL_BIN) ./files/usr/lib/ddns/update_dnsimple_v2.sh \
++		$(1)/usr/lib/ddns
++
++	$(INSTALL_DIR) $(1)/usr/share/ddns/default
++	$(INSTALL_DATA) ./files/usr/share/ddns/default/dnsimple.com-v2.json \
++		$(1)/usr/share/ddns/default/
++endef
++
++define Package/ddns-scripts-dnsimple/prerm
++#!/bin/sh
++if [ -z "$${IPKG_INSTROOT}" ]; then
++	/etc/init.d/ddns stop
++fi
++exit 0
++endef
++
++
+ define Package/ddns-scripts-huaweicloud/install
+ 	$(INSTALL_DIR) $(1)/usr/lib/ddns
+ 	$(INSTALL_BIN) ./files/usr/lib/ddns/update_huaweicloud_com.sh \
+@@ -1063,7 +1065,6 @@ $(eval $(call BuildPackage,ddns-scripts-dnspod-v3))
+ $(eval $(call BuildPackage,ddns-scripts-noip))
+ $(eval $(call BuildPackage,ddns-scripts-nsupdate))
+ $(eval $(call BuildPackage,ddns-scripts-route53))
+-$(eval $(call BuildPackage,ddns-scripts-cnkuai))
+ $(eval $(call BuildPackage,ddns-scripts-gandi))
+ $(eval $(call BuildPackage,ddns-scripts-gandi-v2))
+ $(eval $(call BuildPackage,ddns-scripts-beget))
+@@ -1074,6 +1075,7 @@ $(eval $(call BuildPackage,ddns-scripts-transip))
+ $(eval $(call BuildPackage,ddns-scripts-ns1))
+ $(eval $(call BuildPackage,ddns-scripts-one))
+ $(eval $(call BuildPackage,ddns-scripts-porkbun))
++$(eval $(call BuildPackage,ddns-scripts-dnsimple))
+ $(eval $(call BuildPackage,ddns-scripts-huaweicloud))
+ $(eval $(call BuildPackage,ddns-scripts-aliyun))
+ $(eval $(call BuildPackage,ddns-scripts-servercow))
+diff --git a/net/ddns-scripts/files/etc/init.d/ddns b/net/ddns-scripts/files/etc/init.d/ddns
+index f138590b6..5b3f6c5a4 100644
+--- a/net/ddns-scripts/files/etc/init.d/ddns
++++ b/net/ddns-scripts/files/etc/init.d/ddns
+@@ -17,6 +17,7 @@ start_ddns() {
+ 	procd_open_instance "$cfg"
+ 	procd_set_param command $PROG
+ 	procd_append_param command -S "$cfg"
++	procd_set_param file /etc/config/ddns
+ 	procd_set_param respawn
+ 	procd_close_instance
+ }
+diff --git a/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_functions.sh b/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_functions.sh
+index a8ba663ec..c66f9ab29 100644
+--- a/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_functions.sh
++++ b/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_functions.sh
+@@ -86,7 +86,6 @@ LUCI_HELPER=$(printf %s "$MYPROG" | grep -i "luci")
+ BIND_HOST=$(command -v host)
+ KNOT_HOST=$(command -v khost)
+ DRILL=$(command -v drill)
+-HOSTIP=$(command -v hostip)
+ NSLOOKUP=$(command -v nslookup)
+ RESOLVEIP=$(command -v resolveip)
+ jsonfilter=$(command -v jsonfilter)
+@@ -622,9 +621,15 @@ do_transfer() {
+ 	local __CNT=0	# error counter
+ 	local __PROG  __RUNPROG
+ 	local __FALLBACK_RUNPROG __FALLBACK_DESC
++	local __HTTPS=$use_https
+ 
+ 	[ $# -ne 1 ] && write_log 12 "Error in 'do_transfer()' - wrong number of parameters"
+ 
++	# an https:// URL needs HTTPS support and the cacert settings even without use_https
++	case "$__URL" in
++		https://*) __HTTPS=1 ;;
++	esac
++
+ 	# Use ip_network as default for bind_network if not separately specified
+ 	[ -z "$bind_network" ] && [ "$ip_source" = "network" ] && [ "$ip_network" ] && bind_network="$ip_network"
+ 
+@@ -646,7 +651,7 @@ do_transfer() {
+ 			[ $use_ipv6 -eq 0 ] && __PROG="$__PROG -4" || __PROG="$__PROG -6"	# force IPv4/IPv6
+ 		fi
+ 		# set certificate parameters
+-		if [ $use_https -eq 1 ]; then
++		if [ $__HTTPS -eq 1 ]; then
+ 			if [ "$cacert" = "IGNORE" ]; then	# idea from Ticket #15327 to ignore server cert
+ 				__PROG="$__PROG --no-check-certificate"
+ 			elif [ -f "$cacert" ]; then
+@@ -675,7 +680,7 @@ do_transfer() {
+ 	elif [ -n "$CURL" ]; then
+ 		__PROG="$CURL -RsS -o $DATFILE --stderr $ERRFILE"
+ 		# check HTTPS support
+-		[ -z "$CURL_SSL" -a $use_https -eq 1 ] && \
++		[ -z "$CURL_SSL" -a $__HTTPS -eq 1 ] && \
+ 			write_log 13 "cURL: libcurl compiled without https support"
+ 		# force network/interface-device to use for communication
+ 		if [ -n "$bind_network" ]; then
+@@ -696,7 +701,7 @@ do_transfer() {
+ 			[ $use_ipv6 -eq 0 ] && __PROG="$__PROG -4" || __PROG="$__PROG -6"	# force IPv4/IPv6
+ 		fi
+ 		# set certificate parameters
+-		if [ $use_https -eq 1 ]; then
++		if [ $__HTTPS -eq 1 ]; then
+ 			if [ "$cacert" = "IGNORE" ]; then	# idea from Ticket #15327 to ignore server cert
+ 				__PROG="$__PROG --insecure"	# but not empty better to use "IGNORE"
+ 			elif [ -f "$cacert" ]; then
+@@ -734,12 +739,12 @@ do_transfer() {
+ 			[ $use_ipv6 -eq 0 ] && __PROG="$__PROG -4" || __PROG="$__PROG -6"       # force IPv4/IPv6
+ 		fi
+ 		# https possibly not supported
+-		[ $use_https -eq 1 -a -z "$UCLIENT_FETCH_SSL" ] && \
++		[ $__HTTPS -eq 1 -a -z "$UCLIENT_FETCH_SSL" ] && \
+ 			write_log 14 "uclient-fetch: no HTTPS support! Additional install one of ustream-ssl packages"
+ 		# proxy support
+ 		[ -z "$proxy" ] && __PROG="$__PROG -Y off" || __PROG="$__PROG -Y on"
+ 		# https & certificates
+-		if [ $use_https -eq 1 ]; then
++		if [ $__HTTPS -eq 1 ]; then
+ 			if [ "$cacert" = "IGNORE" ]; then
+ 				__PROG="$__PROG --no-check-certificate"
+ 			elif [ -f "$cacert" ]; then
+@@ -761,7 +766,7 @@ do_transfer() {
+ 		[ $force_ipversion -eq 1 ] && \
+ 			write_log 14 "BusyBox Wget: Force connecting to IPv4 or IPv6 addresses not supported"
+ 		# https not supported
+-		[ $use_https -eq 1 ] && \
++		[ $__HTTPS -eq 1 ] && \
+ 			write_log 14 "BusyBox Wget: no HTTPS support"
+ 		# disable proxy if no set (there might be .wgetrc or .curlrc or wrong environment set)
+ 		[ -z "$proxy" ] && __PROG="$__PROG -Y off"
+@@ -856,10 +861,15 @@ send_update() {
+ 
+ get_current_ip () {
+ 	# $1	Name of Variable to store current IP
+-	local ip_var data retries
++	local ip_var data retries flags skip_re
+ 	ip_var="$1"
+ 	data=""
+ 	retries=0
++	# Skip f000::/4 (consistent with the later IP validation) to avoid selecting ULA addresses,
++	# unless non-public IPs are allowed, in which case use "^$" to filter out nothing
++	skip_re="^f"
++	[ "$upd_privateip" = 1 ] && skip_re="^$"
++	[ "$use_ipv6" = 1 ] && flags="-deprecated"
+ 
+ 	# Validate input
+ 	if [ -z "$ip_var" ]; then
+@@ -882,9 +892,8 @@ get_current_ip () {
+ 			[ -z "$ip_interface" ] && { write_log 12 "get_current_ip: 'ip_interface' not set for source 'interface'"; return 2; }
+ 			# Test for alias interfaces e.g. "@wan6"; get the effective layer 3 interface
+ 			[ "${ip_interface#*'@'}" != "$ip_interface" ] && network_get_device ip_interface "$ip_interface"
+-			write_log 7 "#> ip -o -br -js addr show dev '$ip_interface' scope global | $jsonfilter -e '@[0].addr_info[0].local'"
+-			[ "$use_ipv6" -eq 0 ] && data=$(ip -o -4 -br -js addr show dev "$ip_interface" scope global | "$jsonfilter" -e '@[0].addr_info[0].local')
+-			[ "$use_ipv6" -eq 1 ] && data=$(ip -o -6 -br -js addr show dev "$ip_interface" scope global | "$jsonfilter" -e '@[0].addr_info[0].local')
++			write_log 7 "#> ip -o -$((use_ipv6 ? 6 : 4)) -br -js addr show dev '$ip_interface' scope global $flags | $jsonfilter -e '@[0].addr_info[*].local' | grep -vi '$skip_re' | head -n 1"
++			data=$(ip -o -$((use_ipv6 ? 6 : 4)) -br -js addr show dev "$ip_interface" scope global $flags | "$jsonfilter" -e '@[0].addr_info[*].local' | grep -vi "$skip_re" | head -n 1)
+ 			[ -n "$data" ] && write_log 7 "Current IP '$data' detected on interface '$ip_interface'"
+ 			;;
+ 		"script")
+@@ -909,7 +918,7 @@ get_current_ip () {
+ 
+ 		# Check if valid IP was found
+ 		if [ -n "$data" ]; then
+-			eval "$1=\"$data\""
++			eval "$1=\"\$data\""
+ 			write_log 7 "Detected IP: $data"
+ 			return 0
+ 		fi
+@@ -972,7 +981,7 @@ get_registered_ip() {
+ 			if [ $__ERR -eq 0 ] && [ -n "$REGISTERED_IP" ]; then
+ 				write_log 7 "Registered IP '$REGISTERED_IP' detected via provider API"
+ 				[ -z "$IPFILE" ] || echo "$REGISTERED_IP" > "$IPFILE"
+-				eval "$1=\"$REGISTERED_IP\""
++				eval "$1=\"\$REGISTERED_IP\""
+ 				return 0
+ 			else
+ 				write_log 4 "API check failed (error: '$__ERR') - falling back to DNS lookup"
+@@ -1013,38 +1022,15 @@ get_registered_ip() {
+ 
+ 		__RUNPROG="$__PROG >$DATFILE 2>$ERRFILE"
+ 		__PROG="drill"
+-	elif [ -n "$HOSTIP" ]; then	# hostip package installed
+-		__PROG="$HOSTIP"
+-		[ $force_dnstcp -ne 0 ] && \
+-			write_log 14 "hostip - no support for 'DNS over TCP'"
+-
+-		# is IP given as dns_server ?
+-		__IP=$(echo $dns_server | grep -m 1 -o "$IPV4_REGEX")
+-		[ -z "$__IP" ] && __IP=$(echo $dns_server | grep -m 1 -o "$IPV6_REGEX")
+-
+-		# we got NO ip for dns_server, so build command
+-		[ -z "$__IP" -a -n "$dns_server" ] && {
+-			__IP="\`$HOSTIP"
+-			[ $use_ipv6 -eq 1 -a $force_ipversion -eq 1 ] && __IP="$__IP -6"
+-			__IP="$__IP $dns_server | grep -m 1 -o"
+-			[ $use_ipv6 -eq 1 -a $force_ipversion -eq 1 ] \
+-				&& __IP="$__IP '$IPV6_REGEX'" \
+-				|| __IP="$__IP '$IPV4_REGEX'"
+-			__IP="$__IP \`"
+-		}
+-
+-		[ $use_ipv6 -eq 1 ] && __PROG="$__PROG -6"
+-		[ -n "$dns_server" ] && __PROG="$__PROG -r $__IP"
+-		__RUNPROG="$__PROG $lookup_host >$DATFILE 2>$ERRFILE"
+-		__PROG="hostip"
+ 	elif [ -n "$NSLOOKUP" ]; then	# last use BusyBox nslookup
++		[ $use_ipv6 -eq 1 ] && lookup_type="-type=aaaa" || lookup_type="-type=a"
+ 		NSLOOKUP_MUSL=$($(command -v nslookup) localhost 2>&1 | grep -F "(null)")	# not empty busybox compiled with musl
+ 		[ $force_dnstcp -ne 0 ] && \
+ 			write_log 14 "Busybox nslookup - no support for 'DNS over TCP'"
+ 		[ -n "$NSLOOKUP_MUSL" -a -n "$dns_server" ] && \
+ 			write_log 14 "Busybox compiled with musl - nslookup don't support the use of DNS Server"
+ 
+-		__RUNPROG="$NSLOOKUP $lookup_host $dns_server >$DATFILE 2>$ERRFILE"
++		__RUNPROG="$NSLOOKUP $lookup_type $lookup_host $dns_server >$DATFILE 2>$ERRFILE"
+ 		__PROG="BusyBox nslookup"
+ 	else	# there must be an error
+ 		write_log 12 "Error in 'get_registered_ip()' - no supported Name Server lookup software accessible"
+@@ -1062,19 +1048,17 @@ get_registered_ip() {
+ 				if [ $is_glue -eq 1 ]; then
+ 					__DATA=$(cat $DATFILE | grep "^$lookup_host" | grep -om1 "$__REGEX" )
+ 				else
+-					__DATA=$(cat $DATFILE | awk -F "address " '/has/ {print $2; exit}' )
++					__DATA=$(awk -F "address " '/has/ {print $2}' $DATFILE | grep -om1 "$__REGEX")
+ 				fi
+ 			elif [ -n "$DRILL" ]; then
+-				__DATA=$(cat $DATFILE | awk '/^'"$lookup_host"'/ {print $5; exit}' )
+-			elif [ -n "$HOSTIP" ]; then
+-				__DATA=$(cat $DATFILE | grep -om1 "$__REGEX")
++				__DATA=$(awk '/^'"$lookup_host"'/ {print $5}' $DATFILE | grep -om1 "$__REGEX")
+ 			elif [ -n "$NSLOOKUP" ]; then
+ 				__DATA=$(cat $DATFILE | sed -ne "/^Name:/,\$ { s/^Address[0-9 ]\{0,\}: \($__REGEX\).*$/\\1/p }" )
+ 			fi
+ 			[ -n "$__DATA" ] && {
+ 				write_log 7 "Registered IP '$__DATA' detected"
+ 				[ -z "$IPFILE" ] || echo "$__DATA" > $IPFILE
+-				eval "$1=\"$__DATA\""	# valid data found
++				eval "$1=\"\$__DATA\""	# valid data found
+ 				return 0		# leave here
+ 			}
+ 			write_log 4 "NO valid IP found"
+diff --git a/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_lucihelper.sh b/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_lucihelper.sh
+index f6b68f302..5f7cc4dbe 100644
+--- a/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_lucihelper.sh
++++ b/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_lucihelper.sh
+@@ -94,6 +94,11 @@ while getopts ":6d:fghi:l:n:p:s:S:tu:Lv:V" OPT; do
+ done
+ shift $((OPTIND - 1 ))	# OPTIND is 1 based
+ 
++# same check as sanitize_variable in dynamic_dns_updater.sh,
++# whose write_log does not terminate the LuCI helper
++[ -n "${lookup_host//$DNS_CHARSET}" ] && usage_err "invalid characters in lookup_host"
++[ -n "${dns_server//$DNS_CHARSET}" ] && usage_err "invalid characters in dns_server"
++
+ [ $# -eq 0 ] && usage_err "missing command"
+ 
+ __RET=0
+diff --git a/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_updater.sh b/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_updater.sh
+index 0d61feca1..0e9daf67b 100644
+--- a/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_updater.sh
++++ b/net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_updater.sh
+@@ -321,6 +321,8 @@ while : ; do
+ 		|| NEXT_TIME=$(( $LAST_TIME + $FORCE_SECONDS ))
+ 
+ 	get_uptime CURR_TIME		# get current uptime
++	WAIT_SECONDS=$CHECK_SECONDS	# time to wait before next loop
++	WAIT_TYPE="Check Interval"
+ 
+ 	# send update when current time > next time or current ip different from registered ip
+ 	if [ $CURR_TIME -ge $NEXT_TIME -o "$CURRENT_IP" != "$REGISTERED_IP" ]; then
+@@ -352,6 +354,9 @@ while : ; do
+ 				|| write_log 6 "Forced update successful - IP: '$CURRENT_IP' send"
+ 		elif [ $ERR_LAST -eq 127 ]; then
+ 			write_log 3 "No update send to DDNS Provider"
++			# nothing was sent to the provider (e.g. only ULA/private IP so far), so retrying soon is safe
++			WAIT_SECONDS=$RETRY_SECONDS
++			WAIT_TYPE="Retry Interval"
+ 		else
+ 			write_log 3 "IP update not accepted by DDNS Provider"
+ 		fi
+@@ -360,10 +365,10 @@ while : ; do
+ 	# now we wait for check interval before testing if update was recognized
+ 	[ $DRY_RUN -eq 0 ] && {
+ 		get_uptime NOW_TIME
+-		echo $(($NOW_TIME + $CHECK_SECONDS)) > $CHKFILE   # save the next scheduled check time
+-		NEXT_CHECK_TIME=$( date -d @$(( $(date +%s) + $CHECK_SECONDS )) +"$ddns_dateformat" )
+-		write_log 7 "Waiting $CHECK_SECONDS seconds (Check Interval); Next check at $NEXT_CHECK_TIME"
+-		sleep $CHECK_SECONDS &
++		echo $(($NOW_TIME + $WAIT_SECONDS)) > $CHKFILE   # save the next scheduled check time
++		NEXT_CHECK_TIME=$( date -d @$(( $(date +%s) + $WAIT_SECONDS )) +"$ddns_dateformat" )
++		write_log 7 "Waiting $WAIT_SECONDS seconds ($WAIT_TYPE); Next check at $NEXT_CHECK_TIME"
++		sleep $WAIT_SECONDS &
+ 		PID_SLEEP=$!
+ 		wait $PID_SLEEP	# enable trap-handler
+ 		PID_SLEEP=0
+diff --git a/net/ddns-scripts/files/usr/lib/ddns/update_cnkuai_cn.sh b/net/ddns-scripts/files/usr/lib/ddns/update_cnkuai_cn.sh
+deleted file mode 100644
+index a2b78630f..000000000
+--- a/net/ddns-scripts/files/usr/lib/ddns/update_cnkuai_cn.sh
++++ /dev/null
+@@ -1,86 +0,0 @@
+-# inside url we need domain, username and password
+-[ -z "$domain" ]   && write_log 14 "Service section not configured correctly! Missing 'domain'"
+-[ -z "$username" ] && write_log 14 "Service section not configured correctly! Missing 'username'"
+-[ -z "$password" ] && write_log 14 "Service section not configured correctly! Missing 'password'"
+-
+-local urlCp='http://cp.cnkuai.cn/'
+-local urlLogin='http://cp.cnkuai.cn/userlogin.asp'
+-local urlCaptcha='http://cp.cnkuai.cn/inc/image.asp'
+-local urlDnsA='http://cp.cnkuai.cn/dns_a.asp'
+-local urlDnsAAAA='http://cp.cnkuai.cn/dns_ipv6.asp'
+-local urlDnsSave='http://cp.cnkuai.cn/dns_save.asp'
+-
+-getPixel(){
+-  local filename=$1
+-  local x=$(($2*3))
+-  local y=$(($3*3))
+-  local width=48
+-
+-  hexdump -s "$((x+width*y))" -n 3 -e '3/1 "%02X"' "$filename"
+-}
+-
+-captchaChar(){
+-  local filename=$1
+-  local xoffset=$2
+-
+-  if [ "$(getPixel "$filename" $((xoffset+2)) 5)" = '000000' ]; then
+-    echo '1'
+-  elif [ "$(getPixel "$filename" $((xoffset+5)) 7)" = '000000' ]; then
+-    echo '2'
+-  elif [ "$(getPixel "$filename" $((xoffset+4)) 3)" = '000000' ]; then
+-    echo '4'
+-  elif [ "$(getPixel "$filename" $((xoffset+6)) 4)" = '000000' ]; then
+-    echo '7'
+-  elif [ "$(getPixel "$filename" $((xoffset+5)) 8)" = '000000' ]; then
+-    echo '8'
+-  elif [ "$(getPixel "$filename" $((xoffset+6)) 8)" = '000000' ]; then
+-    echo '9'
+-  elif [ "$(getPixel "$filename" $((xoffset+5)) 6)" = '000000' ]; then
+-    echo '3'
+-  elif [ "$(getPixel "$filename" $((xoffset+0)) 4)" = '000000' ]; then
+-    echo '5'
+-  elif [ "$(getPixel "$filename" $((xoffset+1)) 5)" = '000000' ]; then
+-    echo '6'
+-  else
+-    echo '0'
+-  fi
+-}
+-
+-captcha(){
+-  local str
+-  str=$(captchaChar "$1" 9)
+-  str=$str$(captchaChar "$1" 18)
+-  str=$str$(captchaChar "$1" 26)
+-  str=$str$(captchaChar "$1" 35)
+-  echo "$str"
+-}
+-
+-#clean
+-rm /tmp/cnkuai.*
+-#login to cnkuai dns cp
+-curl -c '/tmp/cnkuai.cookiejar' "$urlCaptcha" | gif2rgb > /tmp/cnkuai.rgb || return 1
+-yzm=$(captcha "/tmp/cnkuai.rgb")
+-curl -b '/tmp/cnkuai.cookiejar' -c '/tmp/cnkuai.cookiejar' -H "Content-Type: application/x-www-form-urlencoded" -H "Referer: $urlCp" -d "userid=$URL_USER&password=$URL_PASS&yzm=$yzm&B1=%C8%B7%C8%CF%B5%C7%C2%BD&lx=0&userlx=3" -X POST "$urlLogin" > /dev/null || return 1
+-
+-if [ "$use_ipv6" -eq 0 ]; then
+-  curl -b '/tmp/cnkuai.cookiejar' -c '/tmp/cnkuai.cookiejar' "$urlDnsA" > /tmp/cnkuai.html || return 1
+-else
+-  curl -b '/tmp/cnkuai.cookiejar' -c '/tmp/cnkuai.cookiejar' "$urlDnsAAAA" > /tmp/cnkuai.html || return 1
+-fi
+-local domainline
+-domainline=$(awk "/<td>$domain<\/td>/{ print NR; exit }" /tmp/cnkuai.html)
+-local domainid
+-domainid=$(awk "NR==$((domainline+3))" /tmp/cnkuai.html | sed 's/^.*name=\x27domainid\x27 value="//g' | sed 's/".*$//g')
+-local dnslistid
+-dnslistid=$(awk "NR==$((domainline+3))" /tmp/cnkuai.html | sed 's/^.*name=\x27dnslistid\x27 value="//g' | sed 's/".*$//g')
+-
+-local data
+-
+-if [ "$use_ipv6" -eq 0 ]; then
+-  data="T2=$__IP&T3=120&act=dns_a_edit&domainid=$domainid&dnslistid=$dnslistid&B1=%D0%DE%B8%C4"
+-else
+-  data="T2=$__IP&T3=120&act=dns_ipv6_edit&domainid=$domainid&dnslistid=$dnslistid&B1=%D0%DE%B8%C4"
+-fi
+-curl -b '/tmp/cnkuai.cookiejar' -c '/tmp/cnkuai.cookiejar' -H "Content-Type: application/x-www-form-urlencoded" -H "Referer: $urlDnsA" -d "$data" -X POST "$urlDnsSave" > /dev/null || return 1
+-
+-return 0
+diff --git a/net/ddns-scripts/files/usr/lib/ddns/update_dnsimple_v2.sh b/net/ddns-scripts/files/usr/lib/ddns/update_dnsimple_v2.sh
+new file mode 100644
+index 000000000..29e5b10d2
+--- /dev/null
++++ b/net/ddns-scripts/files/usr/lib/ddns/update_dnsimple_v2.sh
+@@ -0,0 +1,204 @@
++#!/bin/sh
++#
++# Distributed under the terms of the GNU General Public License (GPL) version 2.0
++# 2026 Jorge Gallegos <kad@blegh.net>
++#
++# Script for DDNS support via DNSimple's v2 API for the OpenWRT ddns-scripts package.
++#
++# Will attempt to create a new or edit an existing A or AAAA record for the
++# given lookup host and domain. "password" configuration should be set to
++# DNSimple API token. "username" should be set to the DNSimple account ID.
++# "domain" should be set to the DNSimple zone. Optionally, "param_opt" can
++# be set to an existing DNSimple record
++#
++# DNSimple API documentation:
++# https://developer.dnsimple.com/v2/zones/records/
++
++# Source JSON parser
++. /usr/share/libubox/jshn.sh
++
++# Set API base URL
++__API="https://api.dnsimple.com/v2"
++__CONNECT_TIMEOUT=5  # cURL connect timeout in seconds
++
++# Check availability of cURL with SSL
++[ -z "$CURL" ] && [ -z "$CURL_SSL" ] && write_log 14 "cURL with SSL support required! Please install"
++
++# Validate configuration
++[ -z "$lookup_host" ] && write_log 14 "Service section not configured correctly! Missing 'lookup_host' (Hostname)"
++[ -z "$username" ] && write_log 14 "Service section not configured correctly! Missing 'username' (Account ID)"
++[ -z "$password" ] && write_log 14 "Service section not configured correctly! Missing 'password' (API token)"
++[ -z "$domain" ] && write_log 14 "Service section not configured correctly! Missing 'domain' (DNS Zone)"
++
++__ACCOUNT_ID="$username"
++__RECORD_ID="$param_opt"  # if provided, saves 1 API call to retrieve the record ID
++
++# Get record name by substracting zone from lookup host
++# if they are equal (i.e. root record) blank it
++if [ "$lookup_host" = "$domain" ]; then
++	__SUBDOMAIN=""
++else
++	__SUBDOMAIN="$(echo "$lookup_host" | sed -e "s/\.$domain\$//")"
++fi
++__DOMAIN="$domain"
++
++# Determine IPv4 or IPv6 address and record type
++if [ "$use_ipv6" -eq 1 ]; then
++	expand_ipv6 "$__IP" __ADDR
++	__RECORD_TYPE="AAAA"
++else
++	__ADDR="$__IP"
++	__RECORD_TYPE="A"
++fi
++
++
++# Make DNSimple API call
++# $1 - HTTP method (GET, POST, PATCH, DELETE)
++# $2 - DNSimple API endpoint path
++# $3 - request JSON payload (optional)
++api_call() {
++	local response url method payload
++	method="$1"
++	url="$__API/$2"
++	payload="$3"
++
++	write_log 7 "API endpoint URL: $url"
++	write_log 7 "API request method: $method"
++	[ -n "$payload" ] && write_log 7 "API request JSON payload: $payload"
++
++	if [ -n "$payload" ]; then
++		"$CURL" -s -X "$method" "$url" \
++			-H "Authorization: Bearer $password" \
++			-H "Accept: application/json" \
++			-H "Content-Type: application/json" \
++			--fail-with-body \
++			--connect-timeout "$__CONNECT_TIMEOUT" \
++			--data "$payload" \
++			-o "$DATFILE" 2>"$ERRFILE"
++	else
++		"$CURL" -s -X "$method" "$url" \
++			-H "Authorization: Bearer $password" \
++			-H "Accept: application/json" \
++			--fail-with-body \
++			--connect-timeout "$__CONNECT_TIMEOUT" \
++			-o "$DATFILE" 2>"$ERRFILE"
++	fi
++
++	if [ -s "$ERRFILE" ]; then
++		write_log 3 "API response error: $(cat "$ERRFILE")"
++	fi
++
++	write_log 7 "API response JSON payload: $(cat "$DATFILE")"
++	cat "$DATFILE"
++}
++
++# Check DNSimple API response for errors
++# DNSimple returns HTTP error codes, but we also check for error messages in response
++json_check_response() {
++	local message
++	json_get_var message "message" 2>/dev/null
++	[ -n "$message" ] && write_log 3 "API request failed: $message"
++}
++
++# Review DNS record and, if it is the record we're looking for, get its id
++callback_review_record() {
++	local id name type
++	json_select "$1"
++	json_get_var id "id"
++	json_get_var name "name"
++	json_get_var type "type"
++
++	[ "$name" = "$__SUBDOMAIN" ] && [ "$type" = "$__RECORD_TYPE" ] && echo "$id"
++	json_select ..
++}
++
++# Retrieve all DNS records, find the first appropriate A/AAAA record, and get its id
++find_existing_record_id() {
++	local response
++
++	# Call API with filters
++	response=$(api_call "GET" "$__ACCOUNT_ID/zones/$__DOMAIN/records?name=$__SUBDOMAIN&type=$__RECORD_TYPE")
++	json_load "$response"
++	json_check_response
++
++	# Check if data array exists and iterate through it
++	json_select "data" 2>/dev/null || return
++	json_get_keys keys
++	for key in $keys; do
++		local found_id
++		found_id=$(callback_review_record "$key")
++		if [ -n "$found_id" ]; then
++			echo "$found_id"
++			return
++		fi
++	done
++}
++
++# Create a new record
++create_record() {
++	local request response
++	json_init
++	json_add_string "name" "$__SUBDOMAIN"
++	json_add_string "type" "$__RECORD_TYPE"
++	json_add_string "content" "$__ADDR"
++	request=$(json_dump)
++	response=$(api_call "POST" "$__ACCOUNT_ID/zones/$__DOMAIN/records" "$request")
++	json_load "$response"
++	json_check_response
++}
++
++# Retrieve an existing record and get its content
++# $1 - record id to retrieve
++retrieve_record_content() {
++	local content response
++	response=$(api_call "GET" "$__ACCOUNT_ID/zones/$__DOMAIN/records/$1")
++	json_load "$response"
++	json_check_response
++	json_select "data"
++	json_get_var content "content"
++	echo "$content"
++}
++
++# Edit an existing A/AAAA record
++# $1 - record id to edit
++edit_record() {
++	local request response
++	json_init
++	json_add_string "content" "$__ADDR"
++	request=$(json_dump)
++	response=$(api_call "PATCH" "$__ACCOUNT_ID/zones/$__DOMAIN/records/$1" "$request")
++	json_load "$response"
++	json_check_response
++}
++
++
++# Try to identify an appropriate existing DNS record to update
++if [ -z "$__RECORD_ID" ]; then
++	write_log 7 "Retrieving DNS $__RECORD_TYPE record"
++	__ID=$(find_existing_record_id)
++else
++	write_log 7 "Using user-supplied DNS record id: $__RECORD_ID"
++	__ID="$__RECORD_ID"
++fi
++
++# Create or update DNS record with current IP address
++if [ -z "$__ID" ]; then
++	write_log 7 "Creating new DNS $__RECORD_TYPE record"
++	create_record
++else
++	write_log 7 "Updating existing DNS $__RECORD_TYPE record"
++	if [ "$use_ipv6" -eq 1 ]; then
++		__IPV6=$(retrieve_record_content "$__ID")
++		expand_ipv6 "$__IPV6" __CURRENT_ADDR
++		write_log 7 "Expanded ipv6 from $__IPV6 to $__CURRENT_ADDR"
++	else
++		__CURRENT_ADDR=$(retrieve_record_content "$__ID")
++	fi
++	write_log 7 "$__CURRENT_ADDR == $__ADDR ?"
++	if [ "$__CURRENT_ADDR" = "$__ADDR" ]; then
++		write_log 7 "DNS record already has the correct IP address, skipping update"
++	else
++		edit_record "$__ID"
++	fi
++fi
++
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/all-inkl.com.json b/net/ddns-scripts/files/usr/share/ddns/default/all-inkl.com.json
+index d0f5b7369..de5749d84 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/all-inkl.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/all-inkl.com.json
+@@ -1,9 +1,9 @@
+ {
+ 	"name": "all-inkl.com",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@dyndns.kasserver.com/?myip=[IP]"
++		"url": "https://[USERNAME]:[PASSWORD]@dyndns.kasserver.com/?myip=[IP]"
+ 	},
+ 	"ipv6": {
+-		"url": "http://[USERNAME]:[PASSWORD]@dyndns.kasserver.com/?myip=[IP]"
++		"url": "https://[USERNAME]:[PASSWORD]@dyndns.kasserver.com/?myip=[IP]"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/alviy.com.json b/net/ddns-scripts/files/usr/share/ddns/default/alviy.com.json
+new file mode 100644
+index 000000000..4157ed050
+--- /dev/null
++++ b/net/ddns-scripts/files/usr/share/ddns/default/alviy.com.json
+@@ -0,0 +1,7 @@
++{
++	"name": "alviy.com",
++	"ipv4": {
++		"url": "https://[USERNAME]:[PASSWORD]@dynupdate.alviy.com/nic/update?hostname=[DOMAIN]&myip=[IP]",
++		"answer": "good|nochg"
++	}
++}
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/changeip.com.json b/net/ddns-scripts/files/usr/share/ddns/default/changeip.com.json
+index 3472f0b30..654e09853 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/changeip.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/changeip.com.json
+@@ -1,7 +1,7 @@
+ {
+ 	"name": "changeip.com",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@nic.changeip.com/nic/update?u=[USERNAME]&p=[PASSWORD]&cmd=update&hostname=[DOMAIN]&ip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@nic.changeip.com/nic/update?u=[USERNAME]&p=[PASSWORD]&cmd=update&hostname=[DOMAIN]&ip=[IP]",
+ 		"answer": "Successful"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/cnkuai.cn.json b/net/ddns-scripts/files/usr/share/ddns/default/cnkuai.cn.json
+deleted file mode 100644
+index 1e9bebf5f..000000000
+--- a/net/ddns-scripts/files/usr/share/ddns/default/cnkuai.cn.json
++++ /dev/null
+@@ -1,9 +0,0 @@
+-{
+-	"name": "cnkuai.cn",
+-	"ipv4": {
+-		"url": "update_cnkuai_cn.sh"
+-	},
+-	"ipv6": {
+-		"url": "update_cnkuai_cn.sh"
+-	}
+-}
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/core-networks.de.json b/net/ddns-scripts/files/usr/share/ddns/default/core-networks.de.json
+index c334d7733..890ac9fdd 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/core-networks.de.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/core-networks.de.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "core-networks.de",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@dyndns.core-networks.de/?hostname=[DOMAIN]&myip=[IP]&keepipv6=1",
++		"url": "https://[USERNAME]:[PASSWORD]@dyndns.core-networks.de/?hostname=[DOMAIN]&myip=[IP]&keepipv6=1",
+ 		"answer": "good"
+ 	},
+ 	"ipv6": {
+-		"url": "http://[USERNAME]:[PASSWORD]@dyndns.core-networks.de/?hostname=[DOMAIN]&myip=[IP]&keepipv4=1",
++		"url": "https://[USERNAME]:[PASSWORD]@dyndns.core-networks.de/?hostname=[DOMAIN]&myip=[IP]&keepipv4=1",
+ 		"answer": "good"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/ddnss.de.json b/net/ddns-scripts/files/usr/share/ddns/default/ddnss.de.json
+new file mode 100644
+index 000000000..8a5a4314f
+--- /dev/null
++++ b/net/ddns-scripts/files/usr/share/ddns/default/ddnss.de.json
+@@ -0,0 +1,11 @@
++{
++	"name": "ddnss.de",
++	"ipv4": {
++		"url": "https://ddnss.de/upd.php?user=[USERNAME]&pwd=[PASSWORD]&host=[DOMAIN]&ip=[IP]",
++		"answer": "Updated"
++	},
++	"ipv6": {
++		"url": "https://ddnss.de/upd.php?user=[USERNAME]&pwd=[PASSWORD]&host=[DOMAIN]&ip6=[IP]",
++		"answer": "Updated"
++	}
++}
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/dnsever.com.json b/net/ddns-scripts/files/usr/share/ddns/default/dnsever.com.json
+index 23f9ac941..b0be297be 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/dnsever.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/dnsever.com.json
+@@ -1,6 +1,6 @@
+ {
+ 	"name": "dnsever.com",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@dyna.dnsever.com/update.php?host[[DOMAIN]]"
++		"url": "https://[USERNAME]:[PASSWORD]@dyna.dnsever.com/update.php?host[[DOMAIN]]"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/dnsexit.com.json b/net/ddns-scripts/files/usr/share/ddns/default/dnsexit.com.json
+index 89d7a8147..a399a6150 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/dnsexit.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/dnsexit.com.json
+@@ -1,6 +1,6 @@
+ {
+ 	"name": "dnsexit.com",
+ 	"ipv4": {
+-		"url": "http://update.dnsexit.com/RemoteUpdate.sv?login=[USERNAME]&password=[PASSWORD]&host=[DOMAIN]&myip=[IP]"
++		"url": "https://update.dnsexit.com/RemoteUpdate.sv?login=[USERNAME]&password=[PASSWORD]&host=[DOMAIN]&myip=[IP]"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/dnshome.de.json b/net/ddns-scripts/files/usr/share/ddns/default/dnshome.de.json
+index f767de2bc..77bbb7d49 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/dnshome.de.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/dnshome.de.json
+@@ -1,9 +1,9 @@
+ {
+ 	"name": "dnshome.de",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@www.dnshome.de/dyndns.php?hostname=[DOMAIN]&ip=[IP]"
++		"url": "https://[USERNAME]:[PASSWORD]@www.dnshome.de/dyndns.php?hostname=[DOMAIN]&ip=[IP]"
+ 	},
+ 	"ipv6": {
+-		"url": "http://[USERNAME]:[PASSWORD]@www.dnshome.de/dyndns.php?hostname=[DOMAIN]&ip6=[IP]"
++		"url": "https://[USERNAME]:[PASSWORD]@www.dnshome.de/dyndns.php?hostname=[DOMAIN]&ip6=[IP]"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/dnsimple.com-v2.json b/net/ddns-scripts/files/usr/share/ddns/default/dnsimple.com-v2.json
+new file mode 100644
+index 000000000..991b30229
+--- /dev/null
++++ b/net/ddns-scripts/files/usr/share/ddns/default/dnsimple.com-v2.json
+@@ -0,0 +1,10 @@
++{
++	"name": "dnsimple.com-v2",
++	"ipv4": {
++		"url": "update_dnsimple_v2.sh"
++	},
++	"ipv6": {
++		"url": "update_dnsimple_v2.sh"
++	}
++}
++
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/dnsmadeeasy.com.json b/net/ddns-scripts/files/usr/share/ddns/default/dnsmadeeasy.com.json
+index 744301af5..f819d251b 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/dnsmadeeasy.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/dnsmadeeasy.com.json
+@@ -1,7 +1,7 @@
+ {
+ 	"name": "dnsmadeeasy.com",
+ 	"ipv4": {
+-		"url": "http://cp.dnsmadeeasy.com/servlet/updateip?username=[USERNAME]&password=[PASSWORD]&id=[DOMAIN]&ip=[IP]",
++		"url": "https://cp.dnsmadeeasy.com/servlet/updateip?username=[USERNAME]&password=[PASSWORD]&id=[DOMAIN]&ip=[IP]",
+ 		"answer": "success|ip-same"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/dnsomatic.com.json b/net/ddns-scripts/files/usr/share/ddns/default/dnsomatic.com.json
+index 09df1eb00..ab32a08b7 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/dnsomatic.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/dnsomatic.com.json
+@@ -1,7 +1,7 @@
+ {
+ 	"name": "dnsomatic.com",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@updates.dnsomatic.com/nic/update?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@updates.dnsomatic.com/nic/update?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/do.de.json b/net/ddns-scripts/files/usr/share/ddns/default/do.de.json
+index 3884a01ae..ae087418c 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/do.de.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/do.de.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "do.de",
+ 	"ipv4": {
+-		"url": "http://ddns.do.de/?myip=[IP]&hostname=[DOMAIN]&username=[USERNAME]&password=[PASSWORD]",
++		"url": "https://ddns.do.de/?myip=[IP]&hostname=[DOMAIN]&username=[USERNAME]&password=[PASSWORD]",
+ 		"answer": "good|nochg"
+ 	},
+ 	"ipv6": {
+-		"url": "http://ddns.do.de/?myip=[IP]&hostname=[DOMAIN]&username=[USERNAME]&password=[PASSWORD]",
++		"url": "https://ddns.do.de/?myip=[IP]&hostname=[DOMAIN]&username=[USERNAME]&password=[PASSWORD]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/dondominio.com.json b/net/ddns-scripts/files/usr/share/ddns/default/dondominio.com.json
+index 03b001fcf..38ee1a569 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/dondominio.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/dondominio.com.json
+@@ -1,7 +1,7 @@
+ {
+ 	"name": "dondominio.com",
+ 	"ipv4": {
+-		"url": "http://dondns.dondominio.com/plain/?user=[USERNAME]&password=[PASSWORD]&host=[DOMAIN]&ip=[IP]",
++		"url": "https://dondns.dondominio.com/plain/?user=[USERNAME]&password=[PASSWORD]&host=[DOMAIN]&ip=[IP]",
+ 		"answer": "OK"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/duckdns.org.json b/net/ddns-scripts/files/usr/share/ddns/default/duckdns.org.json
+index 625c9f990..0d8544bcf 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/duckdns.org.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/duckdns.org.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "duckdns.org",
+ 	"ipv4": {
+-		"url": "http://www.duckdns.org/update?domains=[DOMAIN]&token=[PASSWORD]&ip=[IP]",
++		"url": "https://www.duckdns.org/update?domains=[DOMAIN]&token=[PASSWORD]&ip=[IP]",
+ 		"answer": "OK"
+ 	},
+ 	"ipv6": {
+-		"url": "http://www.duckdns.org/update?domains=[DOMAIN]&token=[PASSWORD]&ipv6=[IP]",
++		"url": "https://www.duckdns.org/update?domains=[DOMAIN]&token=[PASSWORD]&ipv6=[IP]",
+ 		"answer": "OK"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/dy.fi.json b/net/ddns-scripts/files/usr/share/ddns/default/dy.fi.json
+index ce9e4fd81..d41e58752 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/dy.fi.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/dy.fi.json
+@@ -1,7 +1,7 @@
+ {
+ 	"name": "dy.fi",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@www.dy.fi/nic/update?hostname=[DOMAIN]",
++		"url": "https://[USERNAME]:[PASSWORD]@www.dy.fi/nic/update?hostname=[DOMAIN]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/dyn.com.json b/net/ddns-scripts/files/usr/share/ddns/default/dyn.com.json
+index 0ac779b06..52e230a6d 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/dyn.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/dyn.com.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "dyn.com",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@members.dyndns.org/v3/update?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@members.dyndns.org/v3/update?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	},
+ 	"ipv6": {
+-		"url": "http://[USERNAME]:[PASSWORD]@members.dyndns.org/v3/update?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@members.dyndns.org/v3/update?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/dyndns.it.json b/net/ddns-scripts/files/usr/share/ddns/default/dyndns.it.json
+index 2cffb347f..cf4fb6f56 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/dyndns.it.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/dyndns.it.json
+@@ -1,7 +1,7 @@
+ {
+ 	"name": "dyndns.it",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@update.dyndns.it/nic/update?system=dyndns&hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@update.dyndns.it/nic/update?system=dyndns&hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/dyndns.org.json b/net/ddns-scripts/files/usr/share/ddns/default/dyndns.org.json
+index a0c064f4d..c8c20d8df 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/dyndns.org.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/dyndns.org.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "dyndns.org",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@members.dyndns.org/v3/update?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@members.dyndns.org/v3/update?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	},
+ 	"ipv6": {
+-		"url": "http://[USERNAME]:[PASSWORD]@members.dyndns.org/v3/update?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@members.dyndns.org/v3/update?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/dynu.com.json b/net/ddns-scripts/files/usr/share/ddns/default/dynu.com.json
+index c822f2ece..1f953b2ed 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/dynu.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/dynu.com.json
+@@ -1,9 +1,9 @@
+ {
+ 	"name": "dynu.com",
+ 	"ipv4": {
+-		"url": "http://api.dynu.com/nic/update?hostname=[DOMAIN]&myip=[IP]&username=[USERNAME]&password=[PASSWORD]"
++		"url": "https://api.dynu.com/nic/update?hostname=[DOMAIN]&myip=[IP]&username=[USERNAME]&password=[PASSWORD]"
+ 	},
+ 	"ipv6": {
+-		"url": "http://api.dynu.com/nic/update?hostname=[DOMAIN]&myip=no&myipv6=[IP]&username=[USERNAME]&password=[PASSWORD]"
++		"url": "https://api.dynu.com/nic/update?hostname=[DOMAIN]&myip=no&myipv6=[IP]&username=[USERNAME]&password=[PASSWORD]"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/dynv6.com.json b/net/ddns-scripts/files/usr/share/ddns/default/dynv6.com.json
+index 66c62aa70..1b6767f60 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/dynv6.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/dynv6.com.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "dynv6.com",
+ 	"ipv4": {
+-		"url": "http://dynv6.com/api/update?hostname=[DOMAIN]&token=[PASSWORD]&ipv4=[IP]",
++		"url": "https://dynv6.com/api/update?hostname=[DOMAIN]&token=[PASSWORD]&ipv4=[IP]",
+ 		"answer": "updated|unchanged"
+ 	},
+ 	"ipv6": {
+-		"url": "http://dynv6.com/api/update?hostname=[DOMAIN]&token=[PASSWORD]&ipv6=[IP]",
++		"url": "https://dynv6.com/api/update?hostname=[DOMAIN]&token=[PASSWORD]&ipv6=[IP]",
+ 		"answer": "updated|unchanged"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/easydns.com.json b/net/ddns-scripts/files/usr/share/ddns/default/easydns.com.json
+index 0642c38dd..5e78a553c 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/easydns.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/easydns.com.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "easydns.com",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@api.cp.easydns.com/dyn/generic.php?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@api.cp.easydns.com/dyn/generic.php?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "OK|NOERROR"
+ 	},
+ 	"ipv6": {
+-		"url": "http://[USERNAME]:[PASSWORD]@api.cp.easydns.com/dyn/generic.php?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@api.cp.easydns.com/dyn/generic.php?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "OK|NOERROR"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/goip.de.json b/net/ddns-scripts/files/usr/share/ddns/default/goip.de.json
+index 5aaf3baed..0f79ba0c4 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/goip.de.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/goip.de.json
+@@ -1,9 +1,9 @@
+ {
+ 	"name": "goip.de",
+ 	"ipv4": {
+-		"url": "http://www.goip.de/setip?username=[USERNAME]&password=[PASSWORD]&subdomain=[DOMAIN]&ip=[IP]"
++		"url": "https://www.goip.de/setip?username=[USERNAME]&password=[PASSWORD]&subdomain=[DOMAIN]&ip=[IP]"
+ 	},
+ 	"ipv6": {
+-		"url": "http://www.goip.de/setip?username=[USERNAME]&password=[PASSWORD]&subdomain=[DOMAIN]&ip6=[IP]"
++		"url": "https://www.goip.de/setip?username=[USERNAME]&password=[PASSWORD]&subdomain=[DOMAIN]&ip6=[IP]"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/inwx.de.json b/net/ddns-scripts/files/usr/share/ddns/default/inwx.de.json
+index 10b16a985..d95c55337 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/inwx.de.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/inwx.de.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "inwx.de",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@dyndns.inwx.com/nic/update?myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@dyndns.inwx.com/nic/update?myip=[IP]",
+ 		"answer": "good|nochg"
+ 	},
+ 	"ipv6": {
+-		"url": "http://[USERNAME]:[PASSWORD]@dyndns.inwx.com/nic/update?myipv6=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@dyndns.inwx.com/nic/update?myipv6=[IP]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/ionos.com.json b/net/ddns-scripts/files/usr/share/ddns/default/ionos.com.json
+new file mode 100644
+index 000000000..eaa4fb602
+--- /dev/null
++++ b/net/ddns-scripts/files/usr/share/ddns/default/ionos.com.json
+@@ -0,0 +1,9 @@
++{
++	"name": "ionos.com",
++	"ipv4": {
++		"url": "https://ipv4.api.hosting.ionos.com/dns/v1/dyndns?q=[PASSWORD]&ipv4=[IP]"
++	},
++	"ipv6": {
++		"url": "https://ipv4.api.hosting.ionos.com/dns/v1/dyndns?q=[PASSWORD]&ipv6=[IP]"
++	}
++}
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/ipv64.net.json b/net/ddns-scripts/files/usr/share/ddns/default/ipv64.net.json
+index dfd5c5180..771101724 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/ipv64.net.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/ipv64.net.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "ipv64.net",
+ 	"ipv4": {
+-		"url": "http://ipv64.net/nic/update?domain=[DOMAIN]&key=[PASSWORD]&ip=[IP]",
++		"url": "https://ipv64.net/nic/update?domain=[DOMAIN]&key=[PASSWORD]&ip=[IP]",
+ 		"answer": "good|nochg"
+ 	},
+ 	"ipv6": {
+-		"url": "http://ipv64.net/nic/update?domain=[DOMAIN]&key=[PASSWORD]&ipv6=[IP]",
++		"url": "https://ipv64.net/nic/update?domain=[DOMAIN]&key=[PASSWORD]&ipv6=[IP]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/joker.com.json b/net/ddns-scripts/files/usr/share/ddns/default/joker.com.json
+index 89c14da84..ab6b75eeb 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/joker.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/joker.com.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "joker.com",
+ 	"ipv4": {
+-		"url": "http://svc.joker.com/nic/update?username=[USERNAME]&password=[PASSWORD]&myip=[IP]&hostname=[DOMAIN]",
++		"url": "https://svc.joker.com/nic/update?username=[USERNAME]&password=[PASSWORD]&myip=[IP]&hostname=[DOMAIN]",
+ 		"answer": "good|nochg"
+ 	},
+ 	"ipv6": {
+-		"url": "http://svc.joker.com/nic/update?username=[USERNAME]&password=[PASSWORD]&myip=[IP]&hostname=[DOMAIN]",
++		"url": "https://svc.joker.com/nic/update?username=[USERNAME]&password=[PASSWORD]&myip=[IP]&hostname=[DOMAIN]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/loopia.se.json b/net/ddns-scripts/files/usr/share/ddns/default/loopia.se.json
+index f1c3fc22f..99ac1dfc8 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/loopia.se.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/loopia.se.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "loopia.se",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@dns.loopia.se/XDynDNSServer/XDynDNS.php?system=custom&hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@dns.loopia.se/XDynDNSServer/XDynDNS.php?system=custom&hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	},
+ 	"ipv6": {
+-		"url": "http://[USERNAME]:[PASSWORD]@dns.loopia.se/XDynDNSServer/XDynDNS.php?system=custom&hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@dns.loopia.se/XDynDNSServer/XDynDNS.php?system=custom&hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/mydns.jp.json b/net/ddns-scripts/files/usr/share/ddns/default/mydns.jp.json
+index 11e988735..c9902a800 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/mydns.jp.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/mydns.jp.json
+@@ -1,9 +1,9 @@
+ {
+ 	"name": "mydns.jp",
+ 	"ipv4": {
+-		"url": "http://www.mydns.jp/directip.html?MID=[USERNAME]&PWD=[PASSWORD]&IPV4ADDR=[IP]"
++		"url": "https://www.mydns.jp/directip.html?MID=[USERNAME]&PWD=[PASSWORD]&IPV4ADDR=[IP]"
+ 	},
+ 	"ipv6": {
+-		"url": "http://www.mydns.jp/directip.html?MID=[USERNAME]&PWD=[PASSWORD]&IPV6ADDR=[IP]"
++		"url": "https://www.mydns.jp/directip.html?MID=[USERNAME]&PWD=[PASSWORD]&IPV6ADDR=[IP]"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/myonlineportal.net.json b/net/ddns-scripts/files/usr/share/ddns/default/myonlineportal.net.json
+index b3196d6d6..aa2450c74 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/myonlineportal.net.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/myonlineportal.net.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "myonlineportal.net",
+ 	"ipv4": {
+-		"url": "http://myonlineportal.net/updateddns?hostname=[DOMAIN]&ip=[IP]&username=[USERNAME]&password=[PASSWORD]",
++		"url": "https://myonlineportal.net/updateddns?hostname=[DOMAIN]&ip=[IP]&username=[USERNAME]&password=[PASSWORD]",
+ 		"answer": "good|nochg"
+ 	},
+ 	"ipv6": {
+-		"url": "http://myonlineportal.net/updateddns?hostname=[DOMAIN]&ip6=[IP]&username=[USERNAME]&password=[PASSWORD]",
++		"url": "https://myonlineportal.net/updateddns?hostname=[DOMAIN]&ip6=[IP]&username=[USERNAME]&password=[PASSWORD]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/mythic-beasts.com.json b/net/ddns-scripts/files/usr/share/ddns/default/mythic-beasts.com.json
+index 9b2556bec..e06ff7bf8 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/mythic-beasts.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/mythic-beasts.com.json
+@@ -1,9 +1,9 @@
+ {
+ 	"name": "mythic-beasts.com",
+ 	"ipv4": {
+-		"url": "http://dnsapi4.mythic-beasts.com/?domain=[USERNAME]&password=[PASSWORD]&command=REPLACE%20[DOMAIN]%2060%20A%20DYNAMIC_IP&origin=."
++		"url": "https://dnsapi4.mythic-beasts.com/?domain=[USERNAME]&password=[PASSWORD]&command=REPLACE%20[DOMAIN]%2060%20A%20DYNAMIC_IP&origin=."
+ 	},
+ 	"ipv6": {
+-		"url": "http://dnsapi6.mythic-beasts.com/?domain=[USERNAME]&password=[PASSWORD]&command=REPLACE%20[DOMAIN]%2060%20AAAA%20DYNAMIC_IP&origin=."
++		"url": "https://dnsapi6.mythic-beasts.com/?domain=[USERNAME]&password=[PASSWORD]&command=REPLACE%20[DOMAIN]%2060%20AAAA%20DYNAMIC_IP&origin=."
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/namecheap.com.json b/net/ddns-scripts/files/usr/share/ddns/default/namecheap.com.json
+index bbb0c1fc3..e2838f376 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/namecheap.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/namecheap.com.json
+@@ -1,6 +1,6 @@
+ {
+ 	"name": "namecheap.com",
+ 	"ipv4": {
+-		"url": "http://dynamicdns.park-your-domain.com/update?host=[USERNAME]&domain=[DOMAIN]&password=[PASSWORD]&ip=[IP]"
++		"url": "https://dynamicdns.park-your-domain.com/update?host=[USERNAME]&domain=[DOMAIN]&password=[PASSWORD]&ip=[IP]"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/netcup.com-v2.json b/net/ddns-scripts/files/usr/share/ddns/default/netcup.com-v2.json
+new file mode 100644
+index 000000000..4f68dbfba
+--- /dev/null
++++ b/net/ddns-scripts/files/usr/share/ddns/default/netcup.com-v2.json
+@@ -0,0 +1,9 @@
++{
++	"name": "netcup.com-v2",
++	"ipv4": {
++		"url": "https://customercontrolpanel.de/wsDynDns.php?action=update&token=[PASSWORD]&fqdn=[DOMAIN]&ipv4Address=[IP]"
++	},
++	"ipv6": {
++		"url": "https://customercontrolpanel.de/wsDynDns.php?action=update&token=[PASSWORD]&fqdn=[DOMAIN]&ipv6Address=[IP]"
++	}
++}
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/no-ip.pl.json b/net/ddns-scripts/files/usr/share/ddns/default/no-ip.pl.json
+index 323a415ae..202ab1dcb 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/no-ip.pl.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/no-ip.pl.json
+@@ -1,9 +1,9 @@
+ {
+ 	"name": "no-ip.pl",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@update.no-ip.pl/?hostname=[DOMAIN]"
++		"url": "https://[USERNAME]:[PASSWORD]@update.no-ip.pl/?hostname=[DOMAIN]"
+ 	},
+ 	"ipv6": {
+-		"url": "http://[USERNAME]:[PASSWORD]@update.no-ip.pl/?hostname=[DOMAIN]"
++		"url": "https://[USERNAME]:[PASSWORD]@update.no-ip.pl/?hostname=[DOMAIN]"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/nomadns.net.json b/net/ddns-scripts/files/usr/share/ddns/default/nomadns.net.json
+new file mode 100644
+index 000000000..b7a4bf0cb
+--- /dev/null
++++ b/net/ddns-scripts/files/usr/share/ddns/default/nomadns.net.json
+@@ -0,0 +1,11 @@
++{
++	"name": "nomadns.net",
++	"ipv4": {
++		"url": "https://[USERNAME]:[PASSWORD]@api.nomadns.net/nic/update?hostname=[DOMAIN]&myip=[IP]",
++		"answer": "good|nochg"
++	},
++	"ipv6": {
++		"url": "https://[USERNAME]:[PASSWORD]@api.nomadns.net/nic/update?hostname=[DOMAIN]&myip=[IP]",
++		"answer": "good|nochg"
++	}
++}
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/nsupdate.info.json b/net/ddns-scripts/files/usr/share/ddns/default/nsupdate.info.json
+index 435e41dfe..16f10b4e6 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/nsupdate.info.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/nsupdate.info.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "nsupdate.info",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@ipv4.nsupdate.info/nic/update?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@ipv4.nsupdate.info/nic/update?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	},
+ 	"ipv6": {
+-		"url": "http://[USERNAME]:[PASSWORD]@ipv6.nsupdate.info/nic/update?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@ipv6.nsupdate.info/nic/update?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/opendns.com.json b/net/ddns-scripts/files/usr/share/ddns/default/opendns.com.json
+index 35d4953ce..84cf2119f 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/opendns.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/opendns.com.json
+@@ -1,7 +1,7 @@
+ {
+ 	"name":"opendns.com",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@updates.opendns.com/nic/update?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@updates.opendns.com/nic/update?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/oray.com.json b/net/ddns-scripts/files/usr/share/ddns/default/oray.com.json
+index 317280573..58171cd0a 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/oray.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/oray.com.json
+@@ -1,6 +1,6 @@
+ {
+ 	"name": "oray.com",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@ddns.oray.com/ph/update?hostname=[DOMAIN]&myip=[IP]"
++		"url": "https://[USERNAME]:[PASSWORD]@ddns.oray.com/ph/update?hostname=[DOMAIN]&myip=[IP]"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/regfish.de.json b/net/ddns-scripts/files/usr/share/ddns/default/regfish.de.json
+index 9b1799592..64e87f4fe 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/regfish.de.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/regfish.de.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "regfish.de",
+ 	"ipv4": {
+-		"url": "http://dyndns.regfish.de/?fqdn=[DOMAIN]&forcehost=1&authtype=secure&token=[PASSWORD]&ipv4=[IP]",
++		"url": "https://dyndns.regfish.de/?fqdn=[DOMAIN]&forcehost=1&authtype=secure&token=[PASSWORD]&ipv4=[IP]",
+ 		"answer": "success|100|101"
+ 	},
+ 	"ipv6": {
+-		"url": "http://dyndns.regfish.de/?fqdn=[DOMAIN]&forcehost=1&authtype=secure&token=[PASSWORD]&ipv6=[IP]",
++		"url": "https://dyndns.regfish.de/?fqdn=[DOMAIN]&forcehost=1&authtype=secure&token=[PASSWORD]&ipv6=[IP]",
+ 		"answer": "success|100|101"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/schokokeks.org.json b/net/ddns-scripts/files/usr/share/ddns/default/schokokeks.org.json
+index 480c06931..d681dbbd5 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/schokokeks.org.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/schokokeks.org.json
+@@ -1,7 +1,7 @@
+ {
+ 	"name": "schokokeks.org",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@dyndns.schokokeks.org/nic/update?myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@dyndns.schokokeks.org/nic/update?myip=[IP]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/selfhost.de.json b/net/ddns-scripts/files/usr/share/ddns/default/selfhost.de.json
+index 0db3895c8..38c277517 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/selfhost.de.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/selfhost.de.json
+@@ -1,7 +1,7 @@
+ {
+ 	"name": "selfhost.de",
+ 	"ipv4": {
+-		"url": "http://carol.selfhost.de/update?username=[USERNAME]&password=[PASSWORD]&myip=[IP]&hostname=1",
++		"url": "https://carol.selfhost.de/update?username=[USERNAME]&password=[PASSWORD]&myip=[IP]&hostname=1",
+ 		"answer": "good|nochg|200|204"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/simply.com.json b/net/ddns-scripts/files/usr/share/ddns/default/simply.com.json
+index 5ab9c8d51..be6616d41 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/simply.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/simply.com.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "simply.com",
+ 	"ipv4": {
+-		"url": "https://[USERNAME]:[PASSWORD]@api.simply.com/2/ddns/?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@ddns.simply.com/nic/update?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	},
+ 	"ipv6": {
+-		"url": "https://[USERNAME]:[PASSWORD]@api.simply.com/2/ddns/?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@ddns.simply.com/nic/update?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/strato.com.json b/net/ddns-scripts/files/usr/share/ddns/default/strato.com.json
+index 9ab43d247..cb8a9b4dc 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/strato.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/strato.com.json
+@@ -1,11 +1,11 @@
+ {
+ 	"name": "strato.com",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@dyndns.strato.com/nic/update?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@dyndns.strato.com/nic/update?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	},
+ 	"ipv6": {
+-		"url": "http://[USERNAME]:[PASSWORD]@dyndns.strato.com/nic/update?hostname=[DOMAIN]&myip=[IP]",
++		"url": "https://[USERNAME]:[PASSWORD]@dyndns.strato.com/nic/update?hostname=[DOMAIN]&myip=[IP]",
+ 		"answer": "good|nochg"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/udmedia.de.json b/net/ddns-scripts/files/usr/share/ddns/default/udmedia.de.json
+index fa9ff4c59..a61d9754c 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/udmedia.de.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/udmedia.de.json
+@@ -1,9 +1,9 @@
+ {
+ 	"name": "udmedia.de",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@www.udmedia.de/nic/update?myip=[IP]"
++		"url": "https://[USERNAME]:[PASSWORD]@www.udmedia.de/nic/update?myip=[IP]"
+ 	},
+ 	"ipv6": {
+-		"url": "http://[USERNAME]:[PASSWORD]@www.udmedia.de/nic/update?myip=[IP]"
++		"url": "https://[USERNAME]:[PASSWORD]@www.udmedia.de/nic/update?myip=[IP]"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/default/zoneedit.com.json b/net/ddns-scripts/files/usr/share/ddns/default/zoneedit.com.json
+index dd3c2263a..5cf46ca92 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/default/zoneedit.com.json
++++ b/net/ddns-scripts/files/usr/share/ddns/default/zoneedit.com.json
+@@ -1,6 +1,6 @@
+ {
+ 	"name": "zoneedit.com",
+ 	"ipv4": {
+-		"url": "http://[USERNAME]:[PASSWORD]@dynamic.zoneedit.com/auth/dynamic.html?host=[DOMAIN]&dnsto=[IP]"
++		"url": "https://[USERNAME]:[PASSWORD]@dynamic.zoneedit.com/auth/dynamic.html?host=[DOMAIN]&dnsto=[IP]"
+ 	}
+ }
+diff --git a/net/ddns-scripts/files/usr/share/ddns/list b/net/ddns-scripts/files/usr/share/ddns/list
+index 1506b79cb..3616c7513 100644
+--- a/net/ddns-scripts/files/usr/share/ddns/list
++++ b/net/ddns-scripts/files/usr/share/ddns/list
+@@ -5,10 +5,12 @@ afraid.org-v2-basic
+ afraid.org-v2-token
+ all-inkl.com
+ aliyun.com
++alviy.com
+ apertodns.com
+ apertodns.com-token
+ changeip.com
+ core-networks.de
++ddnss.de
+ ddo.jp
+ desec.io
+ dhis.org
+@@ -34,6 +36,7 @@ he.net
+ hetzner.cloud
+ hosting.de
+ infomaniak.com
++ionos.com
+ ipnodns.ru
+ ipv64.net
+ inwx.de
+@@ -46,8 +49,10 @@ mythic-beasts.com
+ mythic-beasts.com-v2
+ namecheap.com
+ netcup.com
++netcup.com-v2
+ njal.la
+ no-ip.pl
++nomadns.net
+ now-dns.com
+ nsupdate.info
+ opendns.com

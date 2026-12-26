@@ -11,6 +11,8 @@ include $(TOPDIR)/rules.mk
 # source's own tool: go run ./cmd/featuretags --min --add=cli,osrouter,
 # netstack,dns,advertiseexitnode,advertiseroutes,useexitnode,useroutes,
 # portmapper,useproxy,ipnbus,health,listenrawdisco,bakedroots,tailnetlock
+# (as of 1.104; what later versions added stays in, such as the check whether
+# the exit node answers)
 #
 # The recipe follows OpenWrt's tailscale package. The service stays off until
 # it is switched on (option enabled in /etc/config/tailscale), from the app,

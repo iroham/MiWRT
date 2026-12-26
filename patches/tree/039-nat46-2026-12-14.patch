@@ -1,0 +1,38 @@
+nat46: update to 2026-12-14
+
+As in OpenWrt's main branch. An ICMPv6 error message without the packet it is
+about overwrote kernel memory (GHSA-hrc2-34cc-g8m5); reachable from the
+internet with 464xlat or MAP-T in use. The package is in the feed, not in the
+image.
+
+diff --git a/package/kernel/nat46/Makefile b/package/kernel/nat46/Makefile
+index 685eb1fcc4c073..aa7b1bd8ac3a3a 100644
+--- a/package/kernel/nat46/Makefile
++++ b/package/kernel/nat46/Makefile
+@@ -3,11 +3,11 @@ include $(INCLUDE_DIR)/kernel.mk
+ 
+ PKG_NAME:=nat46
+ 
+-PKG_MIRROR_HASH:=5d5c14bbb700490a9357c2c8baffd52615f3b572f82eb2fcbfc530bd23f2cdc3
++PKG_MIRROR_HASH:=bc88f99cd2be958fd3a2ea36b895a90eb4cdef0846a7aaf64e0f8210651f7f26
+ PKG_SOURCE_URL:=https://github.com/ayourtch/nat46.git
+-PKG_SOURCE_DATE:=2025-11-04
++PKG_SOURCE_DATE:=2026-12-14
+ PKG_SOURCE_PROTO:=git
+-PKG_SOURCE_VERSION:=adb2f72e6fb81ee11b54513d384b68e3c3d93464
++PKG_SOURCE_VERSION:=14efd846c7821a394a563c6df4ce18ae984d1144
+ 
+ PKG_MAINTAINER:=Hans Dedecker <dedeckeh@gmail.com>
+ PKG_LICENSE:=GPL-2.0
+diff --git a/package/kernel/nat46/patches/100-gcc15-fix.patch b/package/kernel/nat46/patches/100-gcc15-fix.patch
+index cf3a65569ff8fb..e9754eb2c18aeb 100644
+--- a/package/kernel/nat46/patches/100-gcc15-fix.patch
++++ b/package/kernel/nat46/patches/100-gcc15-fix.patch
+@@ -1,6 +1,6 @@
+ --- a/nat46/modules/nat46-module.c
+ +++ b/nat46/modules/nat46-module.c
+-@@ -51,7 +51,7 @@
++@@ -52,7 +52,7 @@
+  #define NAT46_CONTROL_PROC_NAME "control"
+  
+  #ifndef NAT46_VERSION

@@ -1,0 +1,42 @@
+luci-app-commands: arguments from outside are always quoted
+
+After LuCI's 7ec03960e4 (GHSA-43v7-32vr-6rqf), adapted to the pinned version:
+with a command that is public and takes arguments, a visitor without a login
+could run commands of their own through an argument with a pipe in it. The
+command the administrator wrote keeps its pipes.
+
+diff --git a/applications/luci-app-commands/ucode/controller/commands.uc b/applications/luci-app-commands/ucode/controller/commands.uc
+--- a/applications/luci-app-commands/ucode/controller/commands.uc
++++ b/applications/luci-app-commands/ucode/controller/commands.uc
+@@ -117,19 +117,27 @@
+ 	return false;
+ }
+ 
++function shellquote(v) {
++	return `'${replace(v, "'", "'\\''")}'`;
++}
++
+ function parse_cmdline(cmdid, args) {
+ 	if (uci.get('luci', cmdid) == 'command') {
+ 		let cmd = uci.get_all('luci', cmdid);
+-		let argv = parse_args(cmd?.command);
++
++		// Admin-configured command line: keep pipes working
++		let argv = map(parse_args(cmd?.command) ?? [],
++			v => match(v, /[^\w.\/|-]/) ? shellquote(v) : v);
+ 
++		// User-supplied arguments: always quote, never interpret
+ 		if (cmd?.param == '1') {
+ 			if (length(args))
+-				push(argv, ...(parse_args(urldecode(args)) ?? []));
++				push(argv, ...map(parse_args(urldecode(args)) ?? [], shellquote));
+ 			else if (length(args = http.formvalue('args')))
+-				push(argv, ...(parse_args(args) ?? []));
++				push(argv, ...map(parse_args(args) ?? [], shellquote));
+ 		}
+ 
+-		return map(argv, v => match(v, /[^\w.\/|-]/) ? `'${replace(v, "'", "'\\''")}'` : v);
++		return argv;
+ 	}
+ }
+ 

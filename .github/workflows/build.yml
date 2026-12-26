@@ -383,7 +383,9 @@ jobs:
           echo "image: $pebs flash blocks of 128 KiB, $(( 296 - pebs + 2 )) blocks left in the slot for the settings volume"
           test -L build_dir/target-*/root-qualcommbe/etc/rc.d/S99be7000-bootconfirm
           # the parts that are newer than the OpenWrt base (patches/tree/019 to 024, patches/feeds)
-          grep -E '^(uhttpd|uhttpd-mod-ubus|libubox[0-9]*|libubus[0-9]*|ubusd|rpcd|curl|libcurl[0-9]*|px5g-mbedtls|ca-bundle|libc) ' "bin/targets/$TARGET/$DEVICE.manifest"
+          # the Go that was really used, in case an older one came out of the cache
+          head -n 1 staging_dir/hostpkg/lib/go-*/VERSION || true
+          grep -E '^(uhttpd|uhttpd-mod-ubus|libubox[0-9]*|libubus[0-9]*|ubusd|rpcd|curl|libcurl[0-9]*|px5g-mbedtls|ca-bundle|libc|miniupnpd-nftables|cryptsetup|miwrt-tailscale|zapret2) ' "bin/targets/$TARGET/$DEVICE.manifest"
 
       - name: Keep the test packages
         if: inputs.warm && inputs.test_packages != ''
