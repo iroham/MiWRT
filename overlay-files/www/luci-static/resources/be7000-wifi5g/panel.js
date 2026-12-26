@@ -373,7 +373,7 @@ return baseclass.extend({
 					' ',
 					E('button', { 'class': 'cbi-button cbi-button-action important', 'click': function() {
 						callCountry('US').then(function(r) {
-							ui.showModal(r.ok ? tx.countryTitle : tx.failed, [ E('p', { 'class': r.ok ? 'spinning' : '' }, r.ok ? tx.countryDone : (r.output || '-')) ]);
+							ui.showModal(r.ok ? tx.countryTitle : tx.failed, [ E('p', { 'class': r.ok ? 'spinning' : '' }, [ r.ok ? tx.countryDone : (r.output || '-') ]) ]);
 							window.setTimeout(function() { location.reload(); }, 20000);
 						});
 						resolve();
@@ -429,7 +429,7 @@ return baseclass.extend({
 					var ready = now == expected && (expected != 'mlo' || st.mlo_up === true);
 					if (!ready) {
 						ui.showModal(tx.failed, [
-							E('pre', {}, st.log || '-'),
+							E('pre', {}, [ st.log || '-' ]),
 							E('div', { 'class': 'right' }, E('button', { 'class': 'cbi-button', 'click': function() { location.reload(); } }, 'OK'))
 						]);
 						return;

@@ -22,7 +22,7 @@
  	wifirate(rate) {
  		let s = `${rate.rate / 1000}\xa0${_('Mbit/s')}, ${rate.mhz}\xa0${_('MHz')}`;
  
-@@ -104,14 +114,18 @@
+@@ -104,13 +114,17 @@
  	},
  
  	renderbox(radio, networks) {
@@ -38,13 +38,12 @@
  		let noise = null;
  		let tx_power = null;
  		const badges = [];
- 
++
 +		if (!freq && chan && radio.get('band') == '5g')
 +			freq = (5000 + 5 * chan) / 1000;
-+
+ 
  		for (let i = 0; i < networks.length; i++) {
  			const net = networks[i];
- 			const is_assoc = (net.getBSSID() != '00:00:00:00:00:00' && net.getChannel() && !net.isDisabled());
 @@ -153,7 +167,7 @@
  				_('SSID'), net.getActiveSSID() || '?',
  				_('Mode'), net.getActiveMode(),
@@ -71,3 +70,12 @@
  
  		if (!table.lastElementChild)
  			return null;
+@@ -304,7 +319,7 @@
+ 				else if (name && (ipv4 || ipv6))
+ 					hint = '%h <span class="hide-xs">(%s)</span>'.format(name, ipv4 || ipv6);
+ 				else
+-					hint = name || ipv4 || ipv6 || '?';
++					hint = '%h'.format(name || ipv4 || ipv6 || '?');
+ 
+ 				const row = [
+ 					E('span', {

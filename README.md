@@ -29,7 +29,7 @@ Current version: **2.3.1** (OpenWrt main d958caf, Linux 6.18.52). Images are in 
 **On the hardware**
 - Boots natively from flash (no kexec). The factory firmware stays in the second slot as a way back, and updates switch slots with an automatic fallback.
 - Wi-Fi 7 on 5 GHz with MLO (one network on both 5 GHz halves), the split two-radio 5 GHz mode, 2.5 Gbit/s ports, USB 3 and NFC.
-- Hardware NAT through the packet processing engine (Network, Hardware offload).
+- Hardware NAT through the packet processing engine (Network, Hardware offload). A flow follows a device that moves to another band, access point or port (`patches/tree/038`).
 - Boots on the newest BE7000 boards with an ESMT flash chip; the flash driver picks the error-correction strength per flash part, as the stock kernel does.
 - Energy-Efficient Ethernet stays off on the four QCA8084 ports. With some ISP fibre boxes it causes receive errors and dropped links, and the SoC cannot use it anyway.
 - The CPU voltage never goes below the stock level, and boot is about 8 seconds faster than a plain build (the LVM scan skips the raw flash partitions).

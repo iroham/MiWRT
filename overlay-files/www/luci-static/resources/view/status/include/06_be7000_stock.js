@@ -130,7 +130,7 @@ function lang() {
 function row(label, value) {
 	return E('tr', { 'class': 'tr' }, [
 		E('td', { 'class': 'td left', 'width': '33%' }, label),
-		E('td', { 'class': 'td left' }, value)
+		E('td', { 'class': 'td left' }, Array.isArray(value) ? value : [ value ])
 	]);
 }
 
@@ -198,7 +198,7 @@ return baseclass.extend({
 	preview: function(tx) {
 		return L.resolveDefault(callPreview(), {}).then(L.bind(function(r) {
 			if (!r.ok) {
-				ui.showModal(tx.failed, [ E('pre', {}, r.error || '-'),
+				ui.showModal(tx.failed, [ E('pre', {}, [ r.error || '-' ]),
 					E('div', { 'class': 'right' }, E('button', { 'class': 'cbi-button', 'click': ui.hideModal }, tx.close)) ]);
 				return;
 			}
@@ -250,7 +250,7 @@ return baseclass.extend({
 		ui.showModal(tx.working, [ E('p', { 'class': 'spinning' }, tx.working) ]);
 		return L.resolveDefault(callApply(), {}).then(function(r) {
 			ui.showModal(r.ok ? tx.done : tx.failed, [
-				E('pre', {}, r.output || '-'),
+				E('pre', {}, [ r.output || '-' ]),
 				E('div', { 'class': 'right' }, E('button', { 'class': 'cbi-button', 'click': function() { location.reload(); } }, tx.close))
 			]);
 		});
@@ -259,7 +259,7 @@ return baseclass.extend({
 	undo: function(tx) {
 		return L.resolveDefault(callUndo(), {}).then(function(r) {
 			ui.showModal(r.ok ? tx.done : tx.failed, [
-				E('p', {}, r.ok ? tx.undoDone : (r.output || '-')),
+				E('p', {}, [ r.ok ? tx.undoDone : (r.output || '-') ]),
 				E('div', { 'class': 'right' }, E('button', { 'class': 'cbi-button', 'click': function() { location.reload(); } }, tx.close))
 			]);
 		});

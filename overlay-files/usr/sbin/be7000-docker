@@ -71,14 +71,15 @@ installed() {
 	command -v dockerd >/dev/null 2>&1
 }
 
-# A mounted disk that is not the root filesystem and has room. With /overlay
+# A mounted disk that is not the root filesystem, has room and a filesystem
+# that can hold Docker's layers (exFAT and NTFS cannot). With /overlay
 # itself on a USB disk, that disk is the last choice: a directory beside
 # upper/ and work/, on the ext4 partition itself.
 # The list is read first and not through a pipe: "return" inside "mount |
 # while" leaves only the loop, and the answer used to be "none" every time.
 suggest_data_root() {
 	local mp free last="" list
-	list="$(mount | awk '$1 ~ /^\/dev\/(sd|mmcblk)/ { print $3 }')"
+	list="$(mount | awk '$1 ~ /^\/dev\/(sd|mmcblk)/ && $5 ~ /^(ext4|btrfs|xfs|f2fs)$/ { print $3 }')"
 	for mp in $list; do
 		case "$mp" in
 		/|/rom|/tmp) continue ;;
@@ -270,6 +271,17 @@ Move /overlay to a USB disk first: System, Storage." "Docker 程序本身需要 
 		exit 1
 	fi
 
+	# before anything is installed
+	mkdir -p "$dr"
+	local fs
+	fs="$(fs_type_of "$dr")"
+	if ! supports_docker_overlay "$dr"; then
+		die "$(t "Файловая система ${fs:-неизвестна} в $dr не поддерживает слои Docker.
+Используйте раздел ext4 или каталог внутри /overlay, если /overlay уже перенесён на USB-диск." "The ${fs:-unknown} filesystem at $dr cannot hold Docker layers.
+Use an ext4 partition or a directory under /overlay if /overlay has already been moved to a USB drive." "$dr 所在的文件系统（${fs:-未知}）不支持 Docker 分层存储。
+请使用 ext4 分区。如果 /overlay 已经迁移到 USB 磁盘，也可以使用 /overlay 下的目录。")"
+	fi
+
 	if ! installed; then
 		t "Ставлю пакеты" "Installing packages" "正在安装软件包"
 		apk update >/dev/null 2>&1 || true
@@ -280,15 +292,6 @@ Move /overlay to a USB disk first: System, Storage." "Docker 程序本身需要 
 	# Dockerman's own texts; not fatal when the feed does not have them yet
 	apk add luci-i18n-dockerman-ru luci-i18n-dockerman-zh-cn >/dev/null 2>&1 || true
 
-	mkdir -p "$dr"
-	local fs
-	fs="$(fs_type_of "$dr")"
-	if ! supports_docker_overlay "$dr"; then
-		die "$(t "Файловая система ${fs:-неизвестна} в $dr не поддерживает слои Docker.
-Используйте раздел ext4 или каталог внутри /overlay, если /overlay уже перенесён на USB-диск." "The ${fs:-unknown} filesystem at $dr cannot hold Docker layers.
-Use an ext4 partition or a directory under /overlay if /overlay has already been moved to a USB drive." "$dr 所在的文件系统（${fs:-未知}）不支持 Docker 分层存储。
-请使用 ext4 分区。如果 /overlay 已经迁移到 USB 磁盘，也可以使用 /overlay 下的目录。")"
-	fi
 	t "Прописываю data-root" "Setting data-root" "正在设置 data-root"
 	uci -q set dockerd.globals.data_root="$dr"
 	uci -q commit dockerd

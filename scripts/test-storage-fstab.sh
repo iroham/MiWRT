@@ -305,11 +305,11 @@ echo "$LIVE" > "$TMP/live"
 sed -e '/be7000-factory-reset-guard\.sh/d' -e '/be7000-fstab\.sh/d' -e '/^YES=0$/,$d' \
 	-e "s# /etc/config# $LIVE#g" \
 	-e "s# /rom/# $TMP/rom/#g" \
-	-e "s#cp -a /overlay/\\.#cp -a $TMP/overlay/.#" \
+	-e "s#from=/overlay #from=$TMP/overlay #" -e "s#-d /overlay/docker#-d $TMP/overlay/docker#" \
 	-e "s#/sys/class/ubi/#$TMP/sys/class/ubi/#g" \
 	"$ROOT/overlay-files/usr/sbin/be7000-extroot" > "$TMP/extroot-functions"
 grep -q ' /etc/config' "$TMP/extroot-functions" && fail "test setup: a live settings path is left in the wizard"
-grep -q "cp -a $TMP/overlay/\\." "$TMP/extroot-functions" || fail "test setup: the copy of /overlay was not redirected"
+grep -q "from=$TMP/overlay " "$TMP/extroot-functions" || fail "test setup: the copy of /overlay was not redirected"
 grep -q "$TMP/rom/etc/config/bigoverlay" "$TMP/extroot-functions" || fail "test setup: the image's bigoverlay was not redirected"
 grep -q ' /sys/class/ubi' "$TMP/extroot-functions" && fail "test setup: a /sys path is left in the wizard"
 
@@ -417,6 +417,28 @@ run cmd_use "$DISK" 1 1
 grep -q '^reboot' "$TMP/calls" || fail "use --reboot did not reboot"
 [ -n "$(find "$TMP/disk" -path '*/upper/etc/other')" ] || fail "test setup: the overlay was not copied"
 [ -z "$(find "$TMP/disk" -name .miwrt_running)" ] || fail "the note of the running router was copied to the disk"
+
+# Docker's images stay behind, the marks beside upper/ go along
+world plain plain
+mkdir -p "$TMP/overlay/docker/overlay2" "$TMP/overlay/sec_cfg"; echo x > "$TMP/overlay/docker/overlay2/layer"; echo x > "$TMP/overlay/work/inuse"
+echo x > "$TMP/overlay/.fs_mark"; echo x > "$TMP/overlay/sec_cfg/data.vol"
+use_run
+[ "$rc" = 0 ] || fail "use with Docker's images failed: $(cat "$TMP/out")"
+[ ! -e "$TMP/disk/docker" ] || fail "Docker's images were copied to the new disk"
+grep -q "Docker's images and volumes stay" "$TMP/out" || fail "no word about Docker's images"
+[ ! -e "$TMP/disk/work/inuse" ] || fail "the work directory in use was copied"
+[ -f "$TMP/disk/.fs_mark" ] && [ -f "$TMP/disk/sec_cfg/data.vol" ] || fail "a file beside upper/ was not copied"
+
+# a copy that is not complete is not used
+world plain plain
+cp "$LIVE/fstab" "$TMP/keep1"
+cp() { case "$1" in -af) return 1 ;; esac; command cp "$@"; }
+use_run
+unset -f cp
+[ "$rc" != 0 ] || fail "use went on after a failed copy"
+grep -q 'could not be copied' "$TMP/out" || fail "use does not say that the copy failed: $(cat "$TMP/out")"
+cmp -s "$LIVE/fstab" "$TMP/keep1" || fail "the settings are not as they were after a failed copy"
+no_leftovers "use (failed copy)"
 
 # without --yes nothing happens
 world plain plain

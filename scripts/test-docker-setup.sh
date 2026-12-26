@@ -12,12 +12,14 @@ cat > "$T/bin/df" <<EOF
 #!/bin/sh
 mb=\$(awk -v d="\$2/" 'index(d, \$1 "/") == 1 { print \$2 }' "$T/free")
 [ -n "\$mb" ] || exit 1
-[ "\$1" = -T ] && { printf 'Filesystem Type\n/dev/x ext4\n'; exit 0; }
+[ "\$1" = -T ] && { printf 'Filesystem Type\n/dev/x %s\n' "\$(awk -v d="\$2/" 'index(d, \$3 "/") == 1 { t = \$5 } END { print t }' "$T/mounts")"; exit 0; }
 printf 'Filesystem 1M-blocks Used Available Use%% Mounted on\n/dev/x 9999 1 %s 1%% %s\n' "\$mb" "\$2"
 EOF
 cat > "$T/bin/mount" <<EOF
 #!/bin/sh
 [ \$# = 0 ] && { cat "$T/mounts"; exit 0; }
+# overlay on a filesystem that cannot carry it
+case "\$*" in *"$T/mnt/a"*) ! grep -q exfat "$T/mounts"; exit ;; esac
 exit 0
 EOF
 printf '#!/bin/sh\necho "apk $*" >> "%s/calls"\n' "$T" > "$T/bin/apk"
@@ -55,6 +57,11 @@ mounts "$USB"; free overlay 50000
 setup --yes; [ $rc = 0 ] || fail "/overlay on a USB disk is not used"; grep -q "data_root=$T/overlay/docker" "$T/calls" || fail "the directory on the USB disk"
 mounts "$USB" "$A"; free overlay 50000 mnt/a 4000
 setup; said "$T/mnt/a/docker" "the disk with the settings is taken although another one is there"
+# a disk that cannot hold Docker's layers is left alone, and one that was named stops it before anything is installed
+E="/dev/sda1 on $T/mnt/a type exfat (rw)"
+mounts "$IN" "$E" "$B"; free mnt/a 90000 mnt/b 3000 overlay 2000
+setup; said "$T/mnt/b/docker" "an exFAT disk is suggested"
+setup --data-root "$T/mnt/a/docker" --yes; [ $rc = 1 ] || fail "an exFAT disk is used"; untouched "exFAT disk"
 # the programs do not fit
 mounts "$IN" "$A"; free mnt/a 5000 overlay 14
 setup --yes; [ $rc = 1 ] || fail "installs into a full /overlay"; said "14 MB are free" "no word about /overlay"; untouched "/overlay too small"

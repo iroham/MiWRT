@@ -70,6 +70,15 @@
  			}
  			else {
  				dom.content(badge, render_network_badge(radioNet));
+@@ -742,7 +760,7 @@
+ 			else if (name && (ipv4 ?? ipv6))
+ 				hint = `${'%h'.format(name)} <span class="hide-xs">(${ipv4 || ipv6})</span>`;
+ 			else
+-				hint = name || ipv4 || ipv6 || '?';
++				hint = '%h'.format(name || ipv4 || ipv6 || '?');
+ 
+ 			let row = [
+ 				E('span', {
 @@ -905,7 +923,9 @@
  				this.wifis = [];
  

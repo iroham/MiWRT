@@ -76,17 +76,17 @@ function busy(title, promise, onDone) {
 		ui.hideModal();
 		if (res && res.ok) {
 			if (res.output)
-				ui.addNotification(null, E('pre', { 'style': 'white-space:pre-wrap' }, res.output), 'info');
+				ui.addNotification(null, E('pre', { 'style': 'white-space:pre-wrap' }, [ res.output ]), 'info');
 			else
 				ui.addNotification(null, E('p', {}, _('Готово')), 'info');
 		}
 		else {
-			ui.addNotification(null, E('pre', { 'style': 'white-space:pre-wrap' }, (res && res.output) || _('Не получилось')), 'error');
+			ui.addNotification(null, E('pre', { 'style': 'white-space:pre-wrap' }, [ (res && res.output) || _('Не получилось') ]), 'error');
 		}
 		if (onDone) onDone();
 	}).catch(function(err) {
 		ui.hideModal();
-		ui.addNotification(null, E('p', {}, String(err)), 'error');
+		ui.addNotification(null, E('p', {}, [ String(err) ]), 'error');
 	});
 }
 
@@ -146,7 +146,7 @@ return view.extend({
 						ui.hideModal();
 						callWrite(n, ta.value).then(function(res) {
 							if (!res || !res.ok) {
-								ui.addNotification(null, E('pre', { 'style': 'white-space:pre-wrap' }, (res && res.output) || _('Не получилось сохранить')), 'error');
+								ui.addNotification(null, E('pre', { 'style': 'white-space:pre-wrap' }, [ (res && res.output) || _('Не получилось сохранить') ]), 'error');
 								return;
 							}
 							busy(_('Запускаю'), callUp(n), function() { self.refresh(); });
@@ -245,7 +245,7 @@ return view.extend({
 					E('button', { 'class': 'btn cbi-button-action', 'click': function() {
 						callWrite(t.name, t.compose).then(function(res) {
 							if (!res || !res.ok) {
-								ui.addNotification(null, E('pre', { 'style': 'white-space:pre-wrap' }, (res && res.output) || _('Не получилось сохранить')), 'error');
+								ui.addNotification(null, E('pre', { 'style': 'white-space:pre-wrap' }, [ (res && res.output) || _('Не получилось сохранить') ]), 'error');
 								return;
 							}
 							busy(_('Разворачиваю %s').format(t.title), callUp(t.name), function() { self.refresh(); });

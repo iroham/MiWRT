@@ -120,7 +120,7 @@ return view.extend({
 					ui.showModal(_('Переключаю слот'), [ E('p', { 'class': 'spinning' }, _('Переключаю слот')) ]);
 					return L.resolveDefault(callSwitch(slot, true), {}).then(function(r) {
 						if (!r.ok) {
-							ui.showModal(_('Не получилось'), [ E('pre', {}, r.output || '-'),
+							ui.showModal(_('Не получилось'), [ E('pre', {}, [ r.output || '-' ]),
 								E('div', { 'class': 'right' }, E('button', { 'class': 'cbi-button', 'click': ui.hideModal }, _('Закрыть'))) ]);
 							return;
 						}
@@ -326,7 +326,7 @@ return view.extend({
 			]);
 		}).catch(function(e) {
 			if (e && e.message)
-				ui.addNotification(null, E('p', {}, e.message), 'error');
+				ui.addNotification(null, E('p', {}, [ e.message ]), 'error');
 		});
 	},
 
@@ -373,7 +373,7 @@ return view.extend({
 	jobFailed: function(title, why, log) {
 		ui.showModal(title, [
 			E('p', {}, _('Не получилось: %s').format(why)),
-			log ? E('pre', {}, log) : '',
+			log ? E('pre', {}, [ log ]) : '',
 			E('div', { 'class': 'right' }, E('button', { 'class': 'cbi-button', 'click': function() { ui.hideModal(); window.location.reload(); } }, _('Закрыть')))
 		]);
 	},

@@ -82,7 +82,7 @@ return view.extend({
 							ui.awaitReconnect();
 						}).catch(function(err) {
 							ui.hideModal();
-							ui.addNotification(null, E('p', {}, String(err)), 'error');
+							ui.addNotification(null, E('p', {}, [ String(err) ]), 'error');
 						});
 					}
 				}, _('Перезагрузить'))
@@ -114,11 +114,11 @@ return view.extend({
 							if (res && res.ok)
 								ui.addNotification(null, E('p', {}, _('Сброс отменён.')), 'info');
 							else
-								ui.addNotification(null, E('pre', {}, (res && res.error) || _('Не получилось')), 'error');
+								ui.addNotification(null, E('pre', {}, [ (res && res.error) || _('Не получилось') ]), 'error');
 							self.reload();
 						}).catch(function(err) {
 							ui.hideModal();
-							ui.addNotification(null, E('p', {}, String(err)), 'error');
+							ui.addNotification(null, E('p', {}, [ String(err) ]), 'error');
 						});
 					}
 				}, _('Отменить сброс'))
@@ -213,11 +213,11 @@ return view.extend({
 								self.reload();
 							}
 							else {
-								ui.addNotification(null, E('pre', {}, (res && res.output) || _('Не получилось')), 'error');
+								ui.addNotification(null, E('pre', {}, [ (res && res.output) || _('Не получилось') ]), 'error');
 							}
 						}).catch(function(err) {
 							ui.hideModal();
-							ui.addNotification(null, E('p', {}, String(err)), 'error');
+							ui.addNotification(null, E('p', {}, [ String(err) ]), 'error');
 						});
 					}
 				}, _('Форматировать и перенести'))
@@ -242,7 +242,7 @@ return view.extend({
 								self.reload();
 							}
 							else {
-								ui.addNotification(null, E('pre', {}, (res && res.output) || _('Не получилось')), 'error');
+								ui.addNotification(null, E('pre', {}, [ (res && res.output) || _('Не получилось') ]), 'error');
 							}
 						});
 					}

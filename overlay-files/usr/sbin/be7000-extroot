@@ -273,6 +273,19 @@ cmd_status_json() {
 		"${dev:-}" "${total:-0}" "${avail:-0}" "$uuid" "$enabled"
 }
 
+# What /overlay holds, to the disk at $MNT: upper/ and the marks beside it.
+# Not work/, which belongs to the overlay in use, and not Docker's images,
+# which can be larger than the disk.
+copy_overlay() {
+	local from=/overlay p rc=0
+	for p in "$from"/* "$from"/.[!.]*; do
+		[ -e "$p" ] || [ -L "$p" ] || continue
+		case "${p##*/}" in work|docker) continue ;; esac
+		cp -af "$p" "$MNT"/ || rc=1
+	done
+	return $rc
+}
+
 cmd_use() {
 	local dev="$1" yes="$2" do_reboot="$3" expect="$4" uuid before delay
 	be7000_factory_reset_pending && die "factory reset is pending; extroot changes are deferred"
@@ -334,8 +347,9 @@ cmd_use() {
 		use_failed "$before" "the extroot entry did not reach /etc/config/fstab"
 
 	echo "Copying the current overlay across"
-	# /overlay holds upper/ and work/; copy the contents, not the mount point.
-	cp -a /overlay/. "$MNT"/ 2>/dev/null || true
+	# a second time when something failed: a file may go while it is copied
+	copy_overlay || copy_overlay || use_failed "$before" "the settings could not be copied to $dev (is the disk too small?)"
+	[ ! -d /overlay/docker ] || echo "Docker's images and volumes stay on the old disk, in docker/"
 	# "the router is running": the restart that follows removes it only here,
 	# and the copy would make the next start look like one after a crash
 	rm -f "$MNT/upper/etc/.miwrt_running"
