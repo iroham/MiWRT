@@ -1,0 +1,21 @@
+#!/bin/sh
+# In place of the board port's script of this name. First-boot scripts run
+# again after every update, and that one switched NFC back on and put the
+# address back to "auto" each time. The defaults are only for a router that
+# has no NFC settings; the service link comes with the image.
+
+. /lib/functions.sh
+
+[ "$(board_name)" = "xiaomi,be7000" ] || exit 0
+[ -z "$(uci -q get nfc.nfc.nfc_enable)" ] || exit 0
+
+[ -e /etc/config/nfc ] || : > /etc/config/nfc
+uci -q batch <<-EOF
+	set nfc.nfc='nfc'
+	set nfc.nfc.nfc_enable='1'
+	set nfc.nfc.mode='url'
+	set nfc.nfc.url='auto'
+	commit nfc
+EOF
+
+exit 0

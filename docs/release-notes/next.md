@@ -25,6 +25,7 @@ Notes for the release after 2.3.1. Rename this file to `v<version>.md` before th
 - BE7000: **with hardware offload switched on, a download no longer stands still when a device changes its place.** The network engine kept sending to the band, access point or cable the device had been on, for as long as the download was open. The kernel now notices the move within about a second. Hardware offload is off unless you switch it on.
 - The web interface shows the output of Docker's containers, error messages and device names as text. Something a stranger can write into a log, a web address for example, was taken for part of the page.
 - BE7000: hardware offload between LAN ports, when switched on, takes effect from the start; before, the driver loaded before the setting could be read. It is off unless you switch it on.
+- BE7000: an update no longer switches NFC back on, or its address back to the router's own, when you had changed them.
 - BE7000: failsafe mode has Ethernet again, on LAN1; the instructions say how to reach it (an address by hand). They also no longer promise a saved crash text: the flash driver cannot write one.
 - BE7000: PPTP connections could never start, because the settings used options this pppd does not know.
 - BE7000: **Linux 6.18.68** (from 6.18.52) and the fixes OpenWrt has made since the base of this firmware, as its main branch or 25.12 has them:
