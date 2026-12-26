@@ -1,0 +1,88 @@
+Subject: luci-mod-system: keep mount and time settings
+
+"Generate Config" on the Mount Points page emptied the settings when the
+disks could not be read; it now replaces them only with a complete file.
+Switching the time client off no longer deletes the servers entered.
+
+LuCI commits 623f5c1532 and 24e2d1d08a.
+
+diff --git a/modules/luci-base/root/usr/share/rpcd/ucode/luci b/modules/luci-base/root/usr/share/rpcd/ucode/luci
+index 73ed50df35..137f3c064d 100644
+--- a/modules/luci-base/root/usr/share/rpcd/ucode/luci
++++ b/modules/luci-base/root/usr/share/rpcd/ucode/luci
+@@ -617,7 +617,16 @@ const methods = {
+ 
+ 	setBlockDetect: {
+ 		call: function() {
+-			return { result: system('/sbin/block detect > /etc/config/fstab') == 0 };
++			return { result: system(`
++				tmp=$(mktemp /etc/config/.fstab.XXXXXX) || exit 1
++				trap 'rm -f "$tmp"' EXIT
++				if [ -f /etc/config/fstab ]; then
++					cp -p /etc/config/fstab "$tmp" || exit 1
++				else
++					chmod 0644 "$tmp" || exit 1
++				fi
++				/sbin/block detect > "$tmp" && mv -f "$tmp" /etc/config/fstab
++			`) == 0 };
+ 		}
+ 	},
+ 
+diff --git a/modules/luci-mod-system/htdocs/luci-static/resources/view/system/mounts.js b/modules/luci-mod-system/htdocs/luci-static/resources/view/system/mounts.js
+index d496faa8c3..ed0adbe425 100644
+--- a/modules/luci-mod-system/htdocs/luci-static/resources/view/system/mounts.js
++++ b/modules/luci-mod-system/htdocs/luci-static/resources/view/system/mounts.js
+@@ -70,9 +70,15 @@ function device_textvalue(devices, section_id) {
+ 
+ return view.extend({
+ 	handleDetect(m, ev) {
+-		return callBlockDetect()
+-			.then(L.bind(uci.unload, uci, 'fstab'))
+-			.then(L.bind(m.render, m));
++		return callBlockDetect().then(ok => {
++			if (!ok) {
++				ui.addNotification(null, E('p', _('Failed to generate the mount configuration')));
++				return;
++			}
++
++			uci.unload('fstab');
++			return m.render();
++		});
+ 	},
+ 
+ 	handleMountAll(m, ev) {
+diff --git a/modules/luci-mod-system/htdocs/luci-static/resources/view/system/system.js b/modules/luci-mod-system/htdocs/luci-static/resources/view/system/system.js
+index 2b9b8f5f0f..9d06c5fc8c 100644
+--- a/modules/luci-mod-system/htdocs/luci-static/resources/view/system/system.js
++++ b/modules/luci-mod-system/htdocs/luci-static/resources/view/system/system.js
+@@ -289,12 +289,14 @@ return view.extend({
+ 
+ 			o = s.taboption('timesync', form.Flag, 'enable_server', _('Provide NTP server'));
+ 			o.ucisection = 'ntp';
++			o.retain = true;
+ 			o.depends('enabled', '1');
+ 
+ 			o = s.taboption('timesync', widgets.NetworkSelect, 'interface',
+ 				_('Bind NTP server'),
+ 				_('Provide the NTP server to the selected interface or, if unspecified, to all interfaces'));
+ 			o.ucisection = 'ntp';
++			o.retain = true;
+ 			o.depends('enable_server', '1');
+ 			o.multiple = false;
+ 			o.nocreate = true;
+@@ -302,6 +304,7 @@ return view.extend({
+ 
+ 			o = s.taboption('timesync', form.Flag, 'use_dhcp', _('Use DHCP advertised servers'));
+ 			o.ucisection = 'ntp';
++			o.retain = true;
+ 			o.default = o.enabled;
+ 			o.depends('enabled', '1');
+ 
+@@ -309,6 +312,7 @@ return view.extend({
+ 				_('List of upstream NTP server candidates with which to synchronize.'));
+ 			o.datatype = 'host(0)';
+ 			o.ucisection = 'ntp';
++			o.retain = true;
+ 			o.depends('enabled', '1');
+ 			o.load = function(section_id) {
+ 				return uci.get('system', 'ntp', 'server');

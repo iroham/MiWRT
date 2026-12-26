@@ -50,8 +50,9 @@ be7000_fstab_ensure() {
 be7000_config_get() {
 	local dir="$1" cfg="$2" key="$3" tmp out
 	[ -f "$dir/$cfg" ] || return 1
-	tmp="${BE7000_RESET_TMP:-/tmp}/be7000-config-read.$$"
-	mkdir -p "$tmp" || return 1
+	# a directory of its own for every call: both sides of a pipe can be here
+	# at the same time, and $$ is the same in both
+	tmp="$(mktemp -d "${BE7000_RESET_TMP:-/tmp}/be7000-config-read.XXXXXX")" || return 1
 	cp "$dir/$cfg" "$tmp/be7000_config_copy" || { rmdir "$tmp" 2>/dev/null; return 1; }
 	out="$(uci -q -c "$tmp" get "be7000_config_copy.$key" 2>/dev/null)" || out=
 	rm -f "$tmp/be7000_config_copy"

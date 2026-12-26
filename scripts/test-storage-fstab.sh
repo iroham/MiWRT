@@ -285,6 +285,16 @@ else
 	echo "note: no tmpfs mount here, the full volume case was not run"
 fi
 
+# both sides of a pipe read the file at the same time, as "extroot_batch $(...) | be7000_fstab_batch" did
+n=0
+while [ $n -lt 150 ]; do
+	n=$((n + 1))
+	{ [ "$(be7000_config_get "$D" fstab '@global[0].check_fs')" = 0 ] || echo left; } |
+		{ [ "$(be7000_config_get "$D" fstab '@global[0].check_fs')" = 0 ] || echo right; cat; } >> "$TMP/both"
+done
+[ ! -s "$TMP/both" ] || fail "two reads at the same time disturb each other: $(sort "$TMP/both" | uniq -c | tr '\n' ' ')"
+for f in "$TMP"/be7000-config-read.*; do [ ! -e "$f" ] || fail "a read leaves $f behind"; done
+
 echo "fstab helpers: OK"
 
 # --- 3. the USB wizard ----------------------------------------------------------

@@ -17,12 +17,12 @@ include $(TOPDIR)/rules.mk
 # the web interface or by hand.
 
 PKG_NAME:=miwrt-tailscale
-PKG_VERSION:=1.104.1
+PKG_VERSION:=1.106.7
 PKG_RELEASE:=1
 
 PKG_SOURCE:=tailscale-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/tailscale/tailscale/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=bf868b2b1a46b9485d55bcda12c2d7573279ce4474bc6d607f42f1495db36ed8
+PKG_HASH:=2d94275c1370e6cf1e759fb292ba2b9907cf96de53094b9af19b12ae52abc38e
 
 PKG_MAINTAINER:=MiWRT
 PKG_LICENSE:=BSD-3-Clause

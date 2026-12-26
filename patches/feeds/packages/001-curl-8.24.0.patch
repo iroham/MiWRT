@@ -1,13 +1,14 @@
-Subject: curl: update to 8.23.0
+Subject: curl: update to 8.24.0
 
-curl and libcurl 8.23.0 instead of 8.22.0, without moving the whole
-packages feed. 8.23.0 has no SMB support any more, so the build options
-for it go.
+curl and libcurl 8.24.0 instead of 8.22.0, without moving the whole
+packages feed: security fixes, some of them of medium severity. SMB and
+NTLM are gone from curl, and so are their build options.
 
-Commit 3d6229131a of the OpenWrt packages feed, taken as it is.
+From the OpenWrt packages feed, reduced to the update itself: the feed's
+additional GnuTLS library and SMTP being on by default are left out.
 
 diff --git a/net/curl/Config.in b/net/curl/Config.in
-index c51db0c8bc9670..d97ad66b02b941 100644
+index c51db0c8b..8c6f96f56 100644
 --- a/net/curl/Config.in
 +++ b/net/curl/Config.in
 @@ -84,15 +84,6 @@ config LIBCURL_SSH2
@@ -26,8 +27,20 @@ index c51db0c8bc9670..d97ad66b02b941 100644
  config LIBCURL_SMTP
  	bool "SMTP / SMTPS protocol"
  	default n
+@@ -165,11 +156,6 @@ config LIBCURL_VERBOSE
+ 	bool "Enable verbose error strings"
+ 	default n
+ 
+-config LIBCURL_NTLM
+-	bool "Enable NTLM support"
+-	depends on LIBCURL_CRYPTO_AUTH && !LIBCURL_NOSSL
+-	default n
+-
+ config LIBCURL_HTTP_AUTH
+ 	bool "Enable HTTP authentication support"
+ 	default y
 diff --git a/net/curl/Makefile b/net/curl/Makefile
-index 52d94c44e22a79..d2cbe754562de9 100644
+index 52d94c44e..ca049a569 100644
 --- a/net/curl/Makefile
 +++ b/net/curl/Makefile
 @@ -9,13 +9,13 @@ include $(TOPDIR)/rules.mk
@@ -35,14 +48,14 @@ index 52d94c44e22a79..d2cbe754562de9 100644
  
  PKG_NAME:=curl
 -PKG_VERSION:=8.22.0
-+PKG_VERSION:=8.23.0
++PKG_VERSION:=8.24.0
  PKG_RELEASE:=1
  
  PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz
  PKG_SOURCE_URL:=https://github.com/curl/curl/releases/download/curl-$(subst .,_,$(PKG_VERSION))/ \
  	https://curl.se/download/
 -PKG_HASH:=f7ef3ae8a22e521f289803fe93543eb64c329b58aa73a9e224dfd915a2a5f4f7
-+PKG_HASH:=8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5
++PKG_HASH:=fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174
  
  PKG_LICENSE:=MIT
  PKG_LICENSE_FILES:=COPYING
@@ -55,7 +68,23 @@ index 52d94c44e22a79..d2cbe754562de9 100644
    CONFIG_LIBCURL_SMTP \
    CONFIG_LIBCURL_TELNET \
    CONFIG_LIBCURL_TFTP \
-@@ -152,7 +150,6 @@ CONFIGURE_ARGS += \
+@@ -68,7 +66,6 @@ PKG_CONFIG_DEPENDS:= \
+   CONFIG_LIBCURL_THREADED_RESOLVER \
+   CONFIG_LIBCURL_UNIX_SOCKETS \
+   CONFIG_LIBCURL_VERBOSE \
+-  CONFIG_LIBCURL_NTLM \
+   $(if $(CONFIG_LIBCURL_OPENSSL), \
+ 	CONFIG_OPENSSL_ENGINE \
+ 	CONFIG_OPENSSL_WITH_COMPRESSION \
+@@ -108,7 +105,6 @@ define Package/libcurl/config
+ endef
+ 
+ TARGET_CFLAGS += $(FPIC)
+-TARGET_CPPFLAGS += $(if $(CONFIG_LIBCURL_NTLM),,-DCURL_DISABLE_NTLM)
+ TARGET_LDFLAGS += -Wl,--gc-sections
+ 
+ CONFIGURE_ARGS += \
+@@ -152,7 +148,6 @@ CONFIGURE_ARGS += \
  	$(call autoconf_bool,CONFIG_LIBCURL_LDAPS,ldaps) \
  	$(call autoconf_bool,CONFIG_LIBCURL_POP3,pop3) \
  	$(call autoconf_bool,CONFIG_LIBCURL_RTSP,rtsp) \

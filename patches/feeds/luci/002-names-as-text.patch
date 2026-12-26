@@ -1,0 +1,254 @@
+Subject: show names from the network as text
+
+Names that a device, a neighbour or a server chooses (host names in the
+firewall's hints, descriptions of port forwardings, dynamic DNS and
+Unbound settings) went into the pages as HTML. The dynamic DNS log reader
+takes the name of a service only, not a path.
+
+LuCI commits cb51d3cc31, a9da762336 (fitted to this state of the page),
+1bc5bb0f2b, b8b692933d, b014e845e0, cd4cf04b32, 1881281766, 2771da8ce3.
+
+diff --git a/applications/luci-app-ddns/htdocs/luci-static/resources/view/ddns/overview.js b/applications/luci-app-ddns/htdocs/luci-static/resources/view/ddns/overview.js
+index 3c2b480e4e..1a00d4ba0e 100644
+--- a/applications/luci-app-ddns/htdocs/luci-static/resources/view/ddns/overview.js
++++ b/applications/luci-app-ddns/htdocs/luci-static/resources/view/ddns/overview.js
+@@ -230,7 +230,7 @@ return view.extend({
+ 			const next_check = service[section_id]?.next_check || _('Unknown');
+ 			const service_status = service[section_id]?.pid ? '<b>' + _('Running') + '</b> : ' + service[section_id]?.pid : '<b>' + _('Not Running') + '</b>';
+ 
+-			cfg_detail_ip.innerHTML = host + '<br />' + ip;
++			cfg_detail_ip.innerHTML = '%h<br />%h'.format(host, ip).replace(/\n/g, '<br />');
+ 			cfg_update.innerHTML = last_update + '<br />' + next_check + '<br />' + next_update ;
+ 			cfg_status.innerHTML = service_status;
+ 		}
+@@ -1133,7 +1133,7 @@ return view.extend({
+ 			const host = uci.get('ddns', section_id, 'lookup_host') || _('Configuration Error');
+ 			const ip = resolved[section_id]?.ip || _('No Data');
+ 
+-			return host + '<br />' + ip;
++			return '%h<br />%h'.format(host, ip).replace(/\n/g, '<br />');
+ 		};
+ 
+ 		o = s.option(form.Flag, 'enabled', _('Enabled'));
+diff --git a/applications/luci-app-ddns/htdocs/luci-static/resources/view/status/include/70_ddns.js b/applications/luci-app-ddns/htdocs/luci-static/resources/view/status/include/70_ddns.js
+index d3b35d8691..1f45507a00 100644
+--- a/applications/luci-app-ddns/htdocs/luci-static/resources/view/status/include/70_ddns.js
++++ b/applications/luci-app-ddns/htdocs/luci-static/resources/view/status/include/70_ddns.js
+@@ -36,9 +36,9 @@ return baseclass.extend({
+ 			return [
+ 				key,
+ 				services[key].next_update ? _(services[key].next_update) : _('Unknown'),
+-				uci.get('ddns',key,'lookup_host'),
+-				services[key].ip ? services[key].ip : _('No Data'),
+-				(uci.get('ddns',key,'use_ipv6') == '1' ? 'IPv6' : 'IPv4') + ' / ' + uci.get('ddns',key,'interface')
++				'%h'.format(uci.get('ddns',key,'lookup_host')),
++				'%h'.format(services[key].ip ? services[key].ip : _('No Data')).replace(/\n/g, '<br />'),
++				(uci.get('ddns',key,'use_ipv6') == '1' ? 'IPv6' : 'IPv4') + ' / %h'.format(uci.get('ddns',key,'interface'))
+ 			];
+ 		}), E('em', _('There is no service configured.')));
+ 
+diff --git a/applications/luci-app-ddns/root/usr/share/rpcd/ucode/ddns.uc b/applications/luci-app-ddns/root/usr/share/rpcd/ucode/ddns.uc
+index 32d1da738b..573743ea57 100644
+--- a/applications/luci-app-ddns/root/usr/share/rpcd/ucode/ddns.uc
++++ b/applications/luci-app-ddns/root/usr/share/rpcd/ucode/ddns.uc
+@@ -22,6 +22,12 @@ function shellquote(value) {
+ 	return "'" + replace(value, "'", "'\\''") + "'";
+ }
+ 
++/* A DDNS service name is a UCI section name, so restrict it to the characters
++ * UCI permits. This keeps path separators and ".." out of composed log paths. */
++function is_valid_service_name(name) {
++	return length(name) > 0 && match(name, /^[a-zA-Z0-9_-]+$/) != null;
++}
++
+ function get_dateformat() {
+ 	return uci.get('ddns', 'global', 'ddns_dateformat') || '%F %R';
+ }
+@@ -51,6 +57,16 @@ function epoch2date(epoch, format) {
+ 	if (!format || length(format) < 2) {
+ 		format = get_dateformat();
+ 	}
++
++	/* date(1) echoes anything that is not a conversion specifier verbatim, and
++	 * the status views render the result as HTML - see the '%n' expansion below.
++	 * Refuse a format with characters that mean something in HTML so that a
++	 * configured value cannot inject markup, and fall back to the default,
++	 * mirroring how an unsafe ddns_logdir is handled. */
++	if (match(format, /[<>&"']/)) {
++		format = '%F %R';
++	}
++
+ 	format = replace(format, /%n/g, '<br />'); // Replace '%n' with '<br />'
+ 	format = replace(format, /%t/g, '    ');   // Replace '%t' with four spaces
+ 
+@@ -92,8 +108,9 @@ const methods = {
+ 				logdir = ddns_log_path;
+ 			}
+ 
+-			// Check if service_name is provided and log file exists
+-			if (request.args && request.args.service_name && stat(`${logdir}/${request.args.service_name}.log`)?.type == 'file' ) {
++			// Check if service_name is valid and the log file exists
++			if (is_valid_service_name(request.args?.service_name) &&
++			    stat(`${logdir}/${request.args.service_name}.log`)?.type == 'file' ) {
+ 				result = readfile(`${logdir}/${request.args.service_name}.log`);
+ 			}
+ 
+@@ -185,7 +202,7 @@ const methods = {
+ 				}
+ 
+ 				res[section] = {
+-					ip: ip ? replace(trim(ip), '\n', '<br/>') : null,
++					ip: ip ? trim(ip) : null,
+ 					last_update: lastUpdate !== 0 ? convertedLastUpdate : null,
+ 					next_update: nextUpdate || null,
+ 					next_check : nextCheck !== 0 ? convertedNextCheck : null,
+diff --git a/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/forwards.js b/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/forwards.js
+index dd23826997..b792c61d52 100644
+--- a/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/forwards.js
++++ b/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/forwards.js
+@@ -52,7 +52,11 @@ function rule_src_txt(s, hosts) {
+ 	return fwtool.fmt(_('From %{src}%{src_ip?, IP %{src_ip#%{next?, }<var%{item.inv? data-tooltip="Match IP addresses except %{item.val}."}>%{item.ival}</var>}}%{src_port?, port %{src_port#%{next?, }<var%{item.inv? data-tooltip="Match ports except %{item.val}."}>%{item.ival}</var>}}%{src_mac?, MAC %{src_mac#%{next?, }<var%{item.inv? data-tooltip="Match MACs except %{item.val}%{item.hint.name? a.k.a. %{item.hint.name}}.":%{item.hint.name? data-tooltip="%{item.hint.name}"}}>%{item.ival}</var>}}'), {
+ 		src: E('span', { 'class': 'zonebadge', 'style': fwmodel.getZoneColorStyle(z) }, [(z == '*') ? E('em', _('any zone')) : (z ? E('strong', z) : E('em', _('this device')))]),
+ 		src_ip: fwtool.map_invert(uci.get('firewall', s, 'src_ip'), 'toLowerCase'),
+-		src_mac: fwtool.map_invert(uci.get('firewall', s, 'src_mac'), 'toUpperCase').map(function(v) { return Object.assign(v, { hint: hosts[v.val] }) }),
++		src_mac: fwtool.map_invert(uci.get('firewall', s, 'src_mac'), 'toUpperCase').map(function(v) {
++			const name = hosts[v.val]?.name;
++
++			return Object.assign(v, { hint: { name: (name != null) ? '%h'.format(name) : name } });
++		}),
+ 		src_port: fwtool.map_invert(uci.get('firewall', s, 'src_port'))
+ 	});
+ }
+diff --git a/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/rules.js b/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/rules.js
+index d98c5d9e8b..2c6902b540 100644
+--- a/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/rules.js
++++ b/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/rules.js
+@@ -64,7 +64,11 @@ function rule_src_txt(s, hosts) {
+ 	return fwtool.fmt(_('From %{src}%{src_device?, interface <var>%{src_device}</var>}%{src_ip?, IP %{src_ip#%{next?, }<var%{item.inv? data-tooltip="Match IP addresses except %{item.val}."}>%{item.ival}</var>}}%{src_port?, port %{src_port#%{next?, }<var%{item.inv? data-tooltip="Match ports except %{item.val}."}>%{item.ival}</var>}}%{src_mac?, MAC %{src_mac#%{next?, }<var%{item.inv? data-tooltip="Match MACs except %{item.val}%{item.hint.name? a.k.a. %{item.hint.name}}.":%{item.hint.name? data-tooltip="%{item.hint.name}"}}>%{item.ival}</var>}}'), {
+ 		src: E('span', { 'class': 'zonebadge', 'style': fwmodel.getZoneColorStyle(z) }, [(z == '*') ? E('em', _('any zone')) : (z ? E('strong', z) : E('em', _('this device')))]),
+ 		src_ip: fwtool.map_invert(uci.get('firewall', s, 'src_ip'), 'toLowerCase'),
+-		src_mac: fwtool.map_invert(uci.get('firewall', s, 'src_mac'), 'toUpperCase').map(function(v) { return Object.assign(v, { hint: hosts[v.val] }) }),
++		src_mac: fwtool.map_invert(uci.get('firewall', s, 'src_mac'), 'toUpperCase').map(function(v) {
++			const name = hosts[v.val]?.name;
++
++			return Object.assign(v, { hint: { name: (name != null) ? '%h'.format(name) : name } });
++		}),
+ 		src_port: fwtool.map_invert(uci.get('firewall', s, 'src_port')),
+ 		src_device: d
+ 	});
+diff --git a/applications/luci-app-olsr/htdocs/luci-static/resources/view/olsr/status-olsr/neighbors.js b/applications/luci-app-olsr/htdocs/luci-static/resources/view/olsr/status-olsr/neighbors.js
+index 3f16d8d731..6fd00535f8 100644
+--- a/applications/luci-app-olsr/htdocs/luci-static/resources/view/olsr/status-olsr/neighbors.js
++++ b/applications/luci-app-olsr/htdocs/luci-static/resources/view/olsr/status-olsr/neighbors.js
+@@ -246,7 +246,8 @@ return olsr.olsrview.extend({
+ 								'</a></div>';
+ 						}
+ 						if (neigh.hn) {
+-							s += '<div class="td cbi-section-table-cell left" style="background-color:' + neigh.dfgcolor + '"><a href="http://' + neigh.hn + '/cgi-bin-status.html">' + neigh.hn + '</a></div>';
++							s += '<div class="td cbi-section-table-cell left" style="background-color:' + neigh.dfgcolor +
++								'"><a href="http://%q/cgi-bin-status.html">%h</a></div>'.format(neigh.hn, neigh.hn);
+ 						} else {
+ 							s += '<div class="td cbi-section-table-cell left" style="background-color:' + neigh.dfgcolor + '">?</div>';
+ 						}
+diff --git a/applications/luci-app-unbound/htdocs/luci-static/resources/view/unbound/configure.js b/applications/luci-app-unbound/htdocs/luci-static/resources/view/unbound/configure.js
+index 4bea64a8bf..74d0dbceaf 100644
+--- a/applications/luci-app-unbound/htdocs/luci-static/resources/view/unbound/configure.js
++++ b/applications/luci-app-unbound/htdocs/luci-static/resources/view/unbound/configure.js
+@@ -38,8 +38,10 @@ return view.extend({
+ 		const leasetrig = uci.get('dhcp', 'odhcpd', 'leasetrigger') || 'undefined';
+ 
+ 		if (manual === '0' && dhcpLink === 'odhcpd' && leasetrig !== '/usr/lib/unbound/odhcpd.sh') {
+-			ui.addTimeLimitedNotification(null, E('p', _('Note: local DNS is configured to look at odhpcd, but odhpcd UCI lease trigger is incorrectly set:') +
+-				"dhcp.odhcpd.leasetrigger='" + leasetrig + "'"), 15000, 'note');
++			ui.addTimeLimitedNotification(null, E('p', [
++				_('Note: local DNS is configured to look at odhcpd, but odhcpd UCI lease trigger is incorrectly set:'),
++				" dhcp.odhcpd.leasetrigger='" + leasetrig + "'"
++			]), 15000, 'note');
+ 		}
+ 
+ 		// Tabs
+diff --git a/applications/luci-app-unbound/htdocs/luci-static/resources/view/unbound/zones.js b/applications/luci-app-unbound/htdocs/luci-static/resources/view/unbound/zones.js
+index 55900d7391..9323a00dcd 100644
+--- a/applications/luci-app-unbound/htdocs/luci-static/resources/view/unbound/zones.js
++++ b/applications/luci-app-unbound/htdocs/luci-static/resources/view/unbound/zones.js
+@@ -9,6 +9,8 @@
+ const RESOLV_FILE = '/tmp/resolv.conf.d/resolv.conf.auto';
+ const HELP_URL = 'https://github.com/openwrt/packages/blob/master/net/unbound/files/README.md';
+ 
++const esc = (v) => '%h'.format(v);
++
+ let section_enabled = false;
+ let daemon_enabled = false;
+ 
+@@ -69,14 +71,14 @@ return view.extend({
+ 			if (list.length === 0) return '(empty)';
+ 
+ 			const html = list.map(name =>
+-				`<var>${name === '.' ? _('(root)') : name}</var>`
++				`<var>${name === '.' ? _('(root)') : esc(name)}</var>`
+ 			).join(', ');
+ 
+-			if (type?.includes('forward')) return _('accept upstream results for ') + html;
+-			if (type?.includes('stub')) return _('select recursion for ') + html;
+-			if (type?.includes('auth')) return _('prefetch zone files for ') + html;
++			if (type?.includes('forward')) return _('accept upstream results for') + ' ' + html;
++			if (type?.includes('stub')) return _('select recursion for') + ' ' + html;
++			if (type?.includes('auth')) return _('prefetch zone files for') + ' ' + html;
+ 
+-			return _('unknown action for ') + html;
++			return _('unknown action for') + ' ' + html;
+ 		};
+ 
+ 		const servers = s.option(form.DummyValue, 'server', _('Servers'));
+@@ -90,30 +92,30 @@ return view.extend({
+ 			const useResolv = uci.get('unbound', section_id, 'resolv_conf');
+ 
+ 			const list = Array.isArray(servers) ? servers : servers?.split(/\s+/) || [];
+-			let out = list.map(s => `<var>${s}</var>`).join(', ');
++			let out = list.map(s => `<var>${esc(s)}</var>`).join(', ');
+ 
+-			if (out) out = _('use nameservers ') + out;
++			if (out) out = _('use nameservers') + ' ' + out;
+ 
+ 			if (tls === '1' && tlsName)
+-				out += _(' with default certificate for <var>%s</var>'.format(tlsName));
++				out += ' ' + _('with default certificate for <var>%s</var>').format(esc(tlsName));
+ 
+ 			if (type?.includes('auth') && url)
+-				out += _(', and try <var>%s</var>'.format(url));
++				out += _(', and try <var>%s</var>').format(esc(url));
+ 			else if (!type?.includes('auth') && url)
+-				out += _('download from <var>%s</var>'.format(url));
++				out += (out ? ' ' : '') + _('download from <var>%s</var>').format(esc(url));
+ 
+ 			if (type?.includes('forward') && useResolv === '1') {
+ 				const lines = resolvContent.split('\n');
+ 				const resolvNameservers = [];
+ 				for (let i = 0; i < lines.length; i++) {
+ 					if (lines[i].match(/^\s*nameserver\b/)) {
+-						resolvNameservers.push(`<var>${lines[i].match(/^\s*nameserver\b(.*)$/)[1]}</var>`);
++						resolvNameservers.push(`<var>${esc(lines[i].match(/^\s*nameserver\b(.*)$/)[1])}</var>`);
+ 					}
+ 				}
+ 				if (!out && resolvNameservers.length > 0)
+-					out = _('use <var>%s</var> nameservers '.format(RESOLV_FILE)) + resolvNameservers.join(', ');
++					out = _('use <var>%s</var> nameservers').format(RESOLV_FILE) + ' ' + resolvNameservers.join(', ');
+ 				else if (resolvNameservers.length > 0)
+-					out += _(', and <var>%s</var> entries '.format(RESOLV_FILE)) + resolvNameservers.join(', ');
++					out += _(', and <var>%s</var> entries').format(RESOLV_FILE) + ' ' + resolvNameservers.join(', ');
+ 			}
+ 
+ 			return out || '(empty)';
+diff --git a/applications/luci-app-upnp/htdocs/luci-static/resources/view/upnp/upnp.js b/applications/luci-app-upnp/htdocs/luci-static/resources/view/upnp/upnp.js
+index 66752ce0ab..91aae15ee2 100644
+--- a/applications/luci-app-upnp/htdocs/luci-static/resources/view/upnp/upnp.js
++++ b/applications/luci-app-upnp/htdocs/luci-static/resources/view/upnp/upnp.js
+@@ -108,7 +108,7 @@ return view.extend({
+ 					rule.intport,
+ 					rule.extport,
+ 					rule.proto,
+-					rule.descr,
++					'%h'.format(rule.descr),
+ 					E('button', {
+ 						'class': 'btn cbi-button-remove',
+ 						'click': L.bind(handleDelRule, this, rule.num)

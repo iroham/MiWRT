@@ -18,6 +18,7 @@ const ALERTS_RAM = RUN + '/alerts.jsonl';   // the whole list, while the flash t
 const SETTINGS = ETC + '/settings.json';
 const BLOCKED_NFT = ETC + '/blocked.nft';
 const WATCHDOG = ETC + '/watchdog.json';
+const WIFI_LOG = ETC + '/wifi-stall.log';
 const GROUPS = ETC + '/groups.json';
 const SCHEDULES = ETC + '/schedules.json';
 const USAGE = ETC + '/usage.json';
@@ -601,11 +602,31 @@ function build_status(s, rt, devices) {
 	};
 }
 
+/* Free space for the settings in KB; null when df does not say. */
+export function overlay_kb() {
+	let m = match(run('df -k /overlay 2>/dev/null'), /\n\S+\s+([0-9]+)\s+[0-9]+\s+([0-9]+)\s/);
+	return m && +m[1] > 0 ? +m[2] : null;
+};
+
+/* What the Wi-Fi and the kernel logged before a stall, kept over a restart: the log is in memory and
+   holds a few hours. The last two are kept. They name devices by address, so only root reads them. */
+function keep_wifi_log(reason) {
+	let free = overlay_kb();
+	if (free == null || free < 1024) return false;
+	let text = run("logread -e ' hostapd: \\| kernel: ' 2>/dev/null | tail -n 300");
+	if (!length(text)) return false;
+	let now = localtime();
+	let head = sprintf('%04d-%02d-%02d %02d:%02d:%02d  %s\n%s\n', now.year, now.mon, now.mday, now.hour, now.min, now.sec, reason, read_trim('/etc/miwrt-release') ?? '');
+	if (stat(WIFI_LOG)) rename(WIFI_LOG, WIFI_LOG + '.1');
+	return replace_file(WIFI_LOG, head + substr(text, -49152), true);
+}
+
 /* Alerts that only show up in the system log: radar on 5 GHz, a device that keeps failing to join, kernel trouble. */
 function log_alerts(rt, db) {
 	// only lines written by the access point or the kernel count: a device can put any text into the log
 	// through the name it gives when it asks for an address
-	let lines = filter(split(run("logread -e 'DFS-RADAR-DETECTED|radar detected|did not acknowledge authentication|Kernel panic|Oops:|Out of memory'"), '\n'), l => length(l) > 0 && match(l, / (hostapd|kernel): /));
+	// logread takes a basic expression: the bar needs its backslash, without it nothing is ever found
+	let lines = filter(split(run("logread -e 'DFS-RADAR-DETECTED\\|radar detected\\|did not acknowledge \\|failed to flush transmit queue\\|AP-DISABLED\\|Kernel panic\\|Oops:\\|Out of memory'"), '\n'), l => length(l) > 0 && match(l, / (hostapd|kernel): /));
 	let start = 0;
 	if (rt.log_mark == null) start = length(lines);   // first pass after boot: old lines are history
 	else {
@@ -616,14 +637,20 @@ function log_alerts(rt, db) {
 	if (!rt.join_fail) rt.join_fail = {};
 	let now = time();
 	for (let m in keys(rt.join_fail)) if (now - (rt.join_fail[m].since ?? 0) > 3600) delete rt.join_fail[m];
+	let stuck = false, unanswered = 0, who = {}, switched = false;
 	for (let line in slice(lines, start)) {
-		if (match(line, /DFS-RADAR-DETECTED|radar detected/))
+		if (match(line, /AP-DISABLED/)) switched = true;
+		else if (match(line, / kernel: .*failed to flush transmit queue/)) stuck = true;
+		else if (match(line, /DFS-RADAR-DETECTED|radar detected/))
 			add_alert('radio', 'Radar detected on 5 GHz', 'The router is moving 5 GHz to another channel. It may pause for about a minute.', 'warning', 'radar', 600);
 		else if (match(line, /Kernel panic|Oops:|Out of memory/))
 			add_alert('router', 'Router kernel error', 'The router logged a serious internal error.', 'critical', 'kernel', 3600);
 		else {
-			let m = match(line, /STA ([0-9a-f:]{17}) IEEE 802\.11: did not acknowledge/);
+			let m = match(line, /STA ([0-9a-f:]{17}) IEEE 802\.11: did not acknowledge (authentication|association)/);
 			if (!m) continue;
+			unanswered++;
+			who[m[1]] = true;
+			if (m[2] != 'authentication') continue;
 			let j = rt.join_fail[m[1]] ?? { since: now, n: 0 };
 			if (now - j.since > 3600) j = { since: now, n: 0 };
 			j.n++;
@@ -634,6 +661,13 @@ function log_alerts(rt, db) {
 				rt.join_fail[m[1]] = { since: now, n: 0 };
 			}
 		}
+	}
+	// A radio that stopped sending: packets it could not get rid of, or a burst of answers that
+	// several devices did not receive. A network that was switched off or set anew in the same moment looks alike and is no fault.
+	if ((stuck || (unanswered >= 10 && length(who) > 1)) && !switched && now - (rt.wifi_log_ts ?? 0) >= 21600) {
+		rt.wifi_log_ts = now;
+		if (keep_wifi_log(stuck ? 'the radio could not send its queue' : `${unanswered} answers to joining devices were not received`))
+			add_alert('radio', 'Wi-Fi stopped for a moment', `Devices may have lost the connection briefly. The log of that moment is kept in ${WIFI_LOG}, in case it happens again.`, 'info', 'wifi-stall', 21600);
 	}
 }
 
@@ -661,6 +695,8 @@ function watchdog(s, rt) {
 	save(WATCHDOG, wd);
 	add_alert('radio', 'Restarting the router to bring Wi-Fi back', `Wi-Fi core ${stuck} crashed and did not recover. Automatic restart ${wd.count} of 3 today.`, 'critical', 'wd-reboot', 300);
 	system('logger -t miwrt-hubd "Wi-Fi core stuck, restarting the router"; (sleep 5; reboot) >/dev/null 2>&1 &');
+	// after the restart is on its way, so that nothing here can hold it up
+	try { keep_wifi_log(`Wi-Fi core ${stuck} did not come back, automatic restart ${wd.count} of 3`); } catch (e) { warn(`wifi log: ${e}\n`); }
 }
 
 /* The router's lights off, or back the way they were. */

@@ -274,7 +274,7 @@ cmd_status_json() {
 }
 
 cmd_use() {
-	local dev="$1" yes="$2" do_reboot="$3" expect="$4" uuid before
+	local dev="$1" yes="$2" do_reboot="$3" expect="$4" uuid before delay
 	be7000_factory_reset_pending && die "factory reset is pending; extroot changes are deferred"
 	[ -n "$dev" ] || die "usage: be7000-extroot use <device> [--expect <id>] [--yes] [--reboot]"
 	[ -b "$dev" ] || die "$dev is not a block device"
@@ -328,7 +328,8 @@ cmd_use() {
 	[ -n "$uuid" ] || use_failed "$before" "cannot read the UUID of $dev"
 
 	# Settings first, so the copy on the disk already has its fstab entry.
-	extroot_batch "$uuid" "$(live_delay)" |
+	delay="$(live_delay)"
+	extroot_batch "$uuid" "$delay" |
 		be7000_fstab_batch /etc/config extroot_written "$uuid" ||
 		use_failed "$before" "the extroot entry did not reach /etc/config/fstab"
 
@@ -359,7 +360,7 @@ cmd_use() {
 	# This is the fstab fstools actually reads at boot. The extroot entry sorts
 	# before bigoverlay (UUID against "ubi1_*"), so it wins while the disk is
 	# there; without the disk the router boots on the slot's small overlay.
-	extroot_batch "$uuid" "$(live_delay)" | with_rootfs_data extroot_written "$uuid" ||
+	extroot_batch "$uuid" "$delay" | with_rootfs_data extroot_written "$uuid" ||
 		use_failed "$before" "could not write the extroot entry into rootfs_data"
 	rm -f "$before"
 

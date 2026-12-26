@@ -203,8 +203,8 @@ return view.extend({
 
 		stacks.forEach(function(s) {
 			table.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td' }, s.name),
-				E('td', { 'class': 'td' }, E('pre', { 'style': 'margin:0;white-space:pre-wrap' }, s.state || _('остановлен'))),
+				E('td', { 'class': 'td' }, [ s.name ]),
+				E('td', { 'class': 'td' }, E('pre', { 'style': 'margin:0;white-space:pre-wrap' }, [ s.state || _('остановлен') ])),
 				E('td', { 'class': 'td' }, E('div', { 'class': 'mw-button-row' }, [
 					E('button', { 'class': 'btn cbi-button-positive', 'click': function() { busy(_('Запускаю'), callUp(s.name), function() { self.refresh(); }); } }, _('Запустить')),
 					' ',

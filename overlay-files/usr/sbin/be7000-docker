@@ -16,6 +16,8 @@ set -e
 
 PKGS="dockerd docker docker-compose luci-app-dockerman"
 MIN_FREE_MB=1024
+# what the packages themselves take in /overlay once unpacked
+MIN_OVERLAY_MB=300
 
 die() { echo "$*" >&2; exit 1; }
 
@@ -69,16 +71,26 @@ installed() {
 	command -v dockerd >/dev/null 2>&1
 }
 
-# A mounted disk that is not the root filesystem and has room.
+# A mounted disk that is not the root filesystem and has room. With /overlay
+# itself on a USB disk, that disk is the last choice: a directory beside
+# upper/ and work/, on the ext4 partition itself.
+# The list is read first and not through a pipe: "return" inside "mount |
+# while" leaves only the loop, and the answer used to be "none" every time.
 suggest_data_root() {
-	local dev mp free
-	mount | while read -r dev _ mp _; do
-		case "$dev" in /dev/sd*|/dev/mmcblk*) ;; *) continue ;; esac
-		case "$mp" in /|/rom|/overlay|/tmp) continue ;; esac
+	local mp free last="" list
+	list="$(mount | awk '$1 ~ /^\/dev\/(sd|mmcblk)/ { print $3 }')"
+	for mp in $list; do
+		case "$mp" in
+		/|/rom|/tmp) continue ;;
+		/overlay) last=/overlay; continue ;;
+		esac
 		free="$(free_mb_of "$mp")"
 		[ -n "$free" ] && [ "$free" -ge "$MIN_FREE_MB" ] && { echo "$mp/docker"; return 0; }
 	done
-	return 1
+	[ -n "$last" ] || return 1
+	free="$(free_mb_of "$last")"
+	[ -n "$free" ] && [ "$free" -ge "$MIN_FREE_MB" ] || return 1
+	echo "$last/docker"
 }
 
 # The firewall side. dockerd only adds a "docker" zone that accepts traffic
@@ -221,7 +233,7 @@ cmd_status() {
 }
 
 cmd_setup() {
-	local want="$1" yes="$2" dr free
+	local want="$1" yes="$2" dr free free_ov
 
 	if [ -n "$want" ]; then
 		dr="$want"
@@ -237,6 +249,18 @@ Plug in a disk, mount it and give the path: be7000-docker setup --data-root /mnt
 	if [ "$free" -lt "$MIN_FREE_MB" ]; then
 		t "Свободно всего ${free} МБ, это мало для докера." "Only ${free} MB free, that is not enough for Docker." "只有 ${free} MB 可用空间，不足以运行 Docker。" >&2
 		[ "$yes" = 1 ] || die "$(t "Если уверены, повторите с --yes" "If you are sure, repeat with --yes" "如果确定要继续，请加上 --yes 再次运行")"
+	fi
+
+	# The programs go to /overlay, wherever the images live. A package that
+	# does not fit leaves /overlay full, and then no setting can be saved.
+	if ! installed; then
+		free_ov="$(free_mb_of /overlay)"
+		if [ -n "$free_ov" ] && [ "$free_ov" -lt "$MIN_OVERLAY_MB" ]; then
+			die "$(t "Самому Docker нужно около ${MIN_OVERLAY_MB} МБ в /overlay, а свободно ${free_ov} МБ. Ничего не установлено.
+Сначала перенесите /overlay на USB-диск: Система, Хранилище." "Docker itself needs about ${MIN_OVERLAY_MB} MB in /overlay, and ${free_ov} MB are free. Nothing was installed.
+Move /overlay to a USB disk first: System, Storage." "Docker 程序本身需要 /overlay 中约 ${MIN_OVERLAY_MB} MB 空间，目前剩余 ${free_ov} MB。未安装任何内容。
+请先将 /overlay 迁移到 USB 磁盘: 系统, 存储。")"
+		fi
 	fi
 
 	if [ "$yes" != 1 ]; then

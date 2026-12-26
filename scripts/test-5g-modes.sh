@@ -64,7 +64,7 @@ O=default_radio1
 fresh; cp "$T/wireless" "$T/before"
 config_on; config_mlo_on; config_mlo_off; config_off
 "$UCI" -c "$T" show wireless | sort > "$T/a"; mv "$T/wireless" "$T/w"; cp "$T/before" "$T/wireless"
-"$UCI" -c "$T" show wireless | sort > "$T/b"; diff "$T/b" "$T/a" || fail "a round trip without changes leaves something behind"
+"$UCI" -c "$T" show wireless | sort > "$T/b"; cmp "$T/b" "$T/a" || fail "a round trip without changes leaves something behind"
 pass "one radio, two, MLO and back: the configuration is the same"
 
 fresh; uci set wireless.$O.key="it's a \\ back\\slash"; uci commit wireless; config_on

@@ -802,9 +802,34 @@ function health_storage(h) {
 	h.ecc = fails;
 	if (match(readfile('/proc/mounts') ?? '', /(^|\n)[^ ]+ \/overlay [^ ]+ ro[, ]/))
 		note(h, 'Settings can no longer be saved', 'The storage for the settings has become read-only, which happens after a flash error. Changes are lost at the next restart. Save a backup, then restart the router.', 'critical', 'overlay-ro', 86400);
-	let m = match(hub.run('df -k /overlay 2>/dev/null'), /\n\S+\s+([0-9]+)\s+[0-9]+\s+([0-9]+)\s/);
-	if (m && +m[1] > 0 && +m[2] < 512)
-		note(h, 'The storage for the settings is full', `${m[2]} KB are left. New settings may not be saved. Remove packages or files you do not need.`, 'warning', 'overlay-full', 86400);
+	let free = hub.overlay_kb();
+	if (free != null && free < 512)
+		note(h, 'The storage for the settings is full', `${free} KB are left. New settings may not be saved. Remove packages or files you do not need.`, 'warning', 'overlay-full', 86400);
+}
+
+/* Memory that is nearly used up, two checks in a row: 6 percent of it, 64 MB at most. A field that is
+   missing means nothing is known, not that nothing is left. */
+function health_memory(h) {
+	let info = readfile('/proc/meminfo') ?? '', kb = name => { let m = match(info, regexp(`(^|\n)${name}: +([0-9]+) kB`)); return m ? +m[2] : null; };
+	let total = kb('MemTotal'), free = kb('MemAvailable'), kernel = kb('SUnreclaim');
+	if (!total || free == null) { delete h.low; return; }
+	let low = free < min(total * 0.06, 65536);
+	if (low && h.low)
+		note(h, 'The router is running out of memory', `${int(free / 1024)} MB of ${int(total / 1024)} MB are left. ` + (kernel != null && kernel > total / 2
+			? 'Most of it is held by the system itself, which points to a fault: save the system log, then restart the router.'
+			: 'Switch off services or remove packages you do not need. A restart helps for a while.'), 'warning', 'memory', 21600);
+	h.low = low;
+}
+
+/* The settings live on a USB disk, and the router started without it: everything then looks as it was
+   before the disk. Asked once per start, since a disk that was set up just now is used from the next one on. */
+function health_disk(h) {
+	if (h.disk_checked) return;
+	h.disk_checked = true;
+	let c = cursor();
+	if (c.get('fstab', 'extroot', 'target') != '/overlay' || c.get('fstab', 'extroot', 'enabled') != '1') return;
+	if (match(readfile('/proc/mounts') ?? '', /(^|\n)\/dev\/ubi[^ ]* \/overlay /))
+		note(h, 'The USB disk with the settings was not found', 'The router started from its internal storage, with the settings it had before the disk. Switch it off, check that the disk is plugged in firmly, and switch it on again. Changes made now are not on the disk.', 'critical');
 }
 
 /* Hot for two checks in a row, five minutes apart: 15 degrees below the point where the chip switches
@@ -836,7 +861,7 @@ export function health_tick() {
 	let h = hub.load(HEALTH, {});
 	if (up - (h.at ?? -300) < 300) return;
 	h.at = up;
-	for (let f in [ health_last_run, health_storage, health_heat ])
+	for (let f in [ health_last_run, health_storage, health_heat, health_memory, health_disk ])
 		try { f(h); } catch (e) { warn(`health: ${e}\n`); }
 	hub.save(HEALTH, h);
 };

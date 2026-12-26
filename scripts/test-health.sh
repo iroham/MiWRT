@@ -15,6 +15,9 @@ for f in extras hub; do
 done
 echo "export function connect() { return { call: () => ({}), disconnect: () => null, error: () => null }; };" > "$T/lib/ubus.uc"
 echo "export function cursor() { return { get: () => null, foreach: () => null, load: () => null }; };" > "$T/lib/uci.uc"
+cat > "$T/lib/uci.uc" <<'EOF'
+export function cursor() { return { get: (c, s, o) => (c == 'fstab' && s == 'extroot') ? { target: '/overlay', enabled: getenv('EXTROOT') }[o] : null, foreach: () => null, load: () => null }; };
+EOF
 echo "export function sha256(s) { return '' + length(s); }; export function md5(s) { return '' + length(s); };" > "$T/lib/digest.uc"
 printf '#!/bin/sh\necho "$*" >> %s/log\n' "$T" > "$T/bin/logger"
 printf '#!/bin/sh\nprintf "Filesystem 1K-blocks Used Available Use%%%% Mounted on\\n/dev/ubi0_2 20000 1 %%s 1%%%% /overlay\\n" "$(cat %s/free)"\n' "$T" > "$T/bin/df"
@@ -60,6 +63,29 @@ echo 0 > "$U/bad_peb_count"
 boot; echo "/dev/ubi0_2 /overlay ubifs ro,noatime 0 0" > "$T/proc/mounts"; tick 200; want 'no longer be saved' 1 "read-only settings"
 echo "/dev/ubi0_2 /overlay ubifs rw,noatime 0 0" > "$T/proc/mounts"
 boot; echo 300 > "$T/free"; tick 200; want 'is full' 1 "full storage"
+
+# memory: MemTotal, MemAvailable and SUnreclaim in MB
+mem() { printf 'MemTotal:       %s kB\nMemFree:        1000 kB\n' $(($1 * 1024)) > "$T/proc/meminfo"; [ -z "$2" ] || printf 'MemAvailable:   %s kB\n' $(($2 * 1024)) >> "$T/proc/meminfo"; printf 'SUnreclaim:     %s kB\n' $(($3 * 1024)) >> "$T/proc/meminfo"; }
+echo 9000 > "$T/free"
+boot; mem 860 50 60; tick 200; want 'out of memory' 0 "one low moment is reported"
+tick 510; want 'out of memory' 1 "low memory is not reported"; want '50 MB of 860 MB' 1 "the amounts"; want 'points to a fault' 0 "programs are taken for a leak"
+tick 820; want 'out of memory' 1 "low memory is reported at every check"
+boot; mem 860 60 60; tick 200; tick 510; want 'out of memory' 0 "60 of 860 MB are enough"
+boot; mem 118 9 30; tick 200; tick 510; want 'out of memory' 0 "9 MB are enough for the small router"
+boot; mem 118 6 70; tick 200; mem 118 20 70; tick 510; mem 118 6 70; tick 820; want 'out of memory' 0 "two low moments with a good one between"
+tick 1130; want 'points to a fault' 1 "memory held by the kernel"
+boot; mem 118 "" 70; tick 200; tick 510; want 'out of memory' 0 "a missing field is taken for zero"
+mem 860 400 60
+
+# settings on a USB disk that was not there at the start
+echo "/dev/ubi1_1 /overlay ubifs rw,noatime 0 0" > "$T/proc/mounts"
+boot; tick 200; want 'USB disk' 0 "no disk was ever set up"
+boot; EXTROOT=0; export EXTROOT; tick 200; want 'USB disk' 0 "the disk is switched off in the settings"
+boot; tick 200; EXTROOT=1; tick 510; want 'USB disk' 0 "a disk that is used from the next start on"
+boot; tick 200; tick 510; want 'USB disk' 1 "the missing disk is not reported once"
+echo "/dev/sda1 /overlay ext4 rw,noatime 0 0" > "$T/proc/mounts"
+boot; tick 200; want 'USB disk' 0 "the disk is in use"
+EXTROOT=0; echo "/dev/ubi0_2 /overlay ubifs rw,noatime 0 0" > "$T/proc/mounts"
 
 # the storage takes no writes: the alert is seen all the same, once, and nothing that was there is lost
 boot; echo 9000 > "$T/free"; "$UCODE" -L "$T/lib/*.uc" -L "$UCODE_LIB/*.so" -e "import * as hub from 'miwrt.hub'; hub.add_alert('router', 'An older one', 'x');"

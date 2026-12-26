@@ -1,0 +1,56 @@
+Subject: cryptsetup: update to 2.8.9
+
+2.8.9 instead of 2.8.8, a security release.
+
+From the OpenWrt packages feed, taken as it is.
+
+diff --git a/utils/cryptsetup/Makefile b/utils/cryptsetup/Makefile
+index e0f0187dd..c203d7877 100644
+--- a/utils/cryptsetup/Makefile
++++ b/utils/cryptsetup/Makefile
+@@ -8,12 +8,12 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=cryptsetup
+-PKG_VERSION:=2.8.8
++PKG_VERSION:=2.8.9
+ PKG_RELEASE:=1
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz
+ PKG_SOURCE_URL:=@KERNEL/linux/utils/cryptsetup/v$(subst $(space),.,$(wordlist 1, 2, $(subst .,$(space),$(PKG_VERSION))))
+-PKG_HASH:=3acfa685f2dd7fcc832e0b77bc7093aa7da554a51ce8dafbb4138eaa854eee35
++PKG_HASH:=8667085a4f59174928948b501b4a2a68f7f1cce1cfe46170b8f40fa6534742b3
+ 
+ PKG_MAINTAINER:=Daniel Golle <daniel@makrotopia.org>
+ PKG_LICENSE:=GPL-2.0-or-later LGPL-2.1-or-later
+@@ -35,7 +35,7 @@ define Package/cryptsetup
+   SUBMENU:=Encryption
+   TITLE:=Cryptsetup
+   DEPENDS:=$(ICONV_DEPENDS) $(INTL_DEPENDS) +libblkid +libuuid +libpopt +lvm2 \
+-           +libdevmapper +libjson-c +@KERNEL_DIRECT_IO +kmod-crypto-user +libopenssl
++           +libdevmapper +libjson-c +kmod-crypto-user +libopenssl
+   URL:=https://gitlab.com/cryptsetup/cryptsetup/
+ endef
+ 
+diff --git a/utils/cryptsetup/patches/010-configure-detect-openssl-without-argon2.patch b/utils/cryptsetup/patches/010-configure-detect-openssl-without-argon2.patch
+index 06a854495..87cb67519 100644
+--- a/utils/cryptsetup/patches/010-configure-detect-openssl-without-argon2.patch
++++ b/utils/cryptsetup/patches/010-configure-detect-openssl-without-argon2.patch
+@@ -19,7 +19,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+ 
+ --- a/configure.ac
+ +++ b/configure.ac
+-@@ -345,7 +345,13 @@ AC_DEFUN([CONFIGURE_OPENSSL], [
++@@ -353,7 +353,13 @@ AC_DEFUN([CONFIGURE_OPENSSL], [
+  
+  	saved_LIBS=$LIBS
+  	AC_CHECK_DECLS([OSSL_get_max_threads], [], [], [#include <openssl/thread.h>])
+@@ -36,7 +36,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  
+ --- a/meson.build
+ +++ b/meson.build
+-@@ -518,9 +518,12 @@ elif get_option('crypto-backend') == 'op
++@@ -523,9 +523,12 @@ elif get_option('crypto-backend') == 'op
+              dependencies: crypto_backend_library))
+      # LibreSSL defines OSSL_KDF_PARAM_ARGON2_VERSION in core_names.h but does
+      # not implement the EVP_KDF API. Check for both the symbol and the function.

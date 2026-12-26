@@ -1,0 +1,35 @@
+Subject: miniupnpd: update to 2.3.14
+
+2.3.14 instead of 2.3.9: a heap overflow in the IPv6 pinhole check, a
+crash through crafted discovery requests (CVE-2026-107159), missing checks
+of the remote host a program names, and many repairs of port forwardings
+with PCP and NAT-PMP. The packages feed is at 2.3.11.
+
+diff --git a/net/miniupnpd/Makefile b/net/miniupnpd/Makefile
+index 651fba124..2c8b15ef8 100644
+--- a/net/miniupnpd/Makefile
++++ b/net/miniupnpd/Makefile
+@@ -8,12 +8,12 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=miniupnpd
+-PKG_VERSION:=2.3.9
+-PKG_RELEASE:=3
++PKG_VERSION:=2.3.14
++PKG_RELEASE:=1
+ 
+ PKG_SOURCE_URL:=https://github.com/miniupnp/miniupnp/releases/download/miniupnpd_$(subst .,_,$(PKG_VERSION))
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+-PKG_HASH:=66cb3c3d697ab2bb3a61d3c48628166d6ba328d7c2dbeb95898fdf2a3202af7b
++PKG_HASH:=8f17c6a4ac9044dd50c7e37b402d8bcebeba00e6097bfa7912de0148b2f2d7de
+ 
+ PKG_MAINTAINER:=Alexandru Ardelean <ardeleanalex@gmail.com>
+ PKG_LICENSE:=BSD-3-Clause
+@@ -76,6 +76,7 @@ endef
+ CONFIGURE_ARGS = \
+ 	--disable-fork \
+ 	--disable-pppconn \
++	--disable-tests \
+ 	--firewall=$(BUILD_VARIANT) \
+ 	--igd2 \
+ 	$(if $(CONFIG_IPV6),--ipv6) \

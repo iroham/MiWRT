@@ -196,7 +196,7 @@ return view.extend({
 		ui.showModal(_('Перенести /overlay на %s').format(dev), [
 			E('p', {}, _('Диск будет отформатирован, всё его содержимое пропадёт.')),
 			E('p', {}, _('Текущие настройки и установленные пакеты переедут на него. Изменение вступит в силу после перезагрузки.')),
-			E('p', { 'class': 'alert-message warning' }, label || dev),
+			E('p', { 'class': 'alert-message warning' }, [ label || dev ]),
 			E('div', { 'class': 'right' }, [
 				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Отмена')),
 				' ',
@@ -289,7 +289,7 @@ return view.extend({
 				table.appendChild(E('tr', { 'class': 'tr' }, [
 					E('td', { 'class': 'td' }, d.device),
 					E('td', { 'class': 'td' }, gb(d.size_mb)),
-					E('td', { 'class': 'td' }, d.model || '—'),
+					E('td', { 'class': 'td' }, [ d.model || '—' ]),
 					E('td', { 'class': 'td' }, action)
 				]));
 			});
