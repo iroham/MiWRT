@@ -26,6 +26,7 @@ Notes for the release after 2.3.1. Rename this file to `v<version>.md` before th
 - The web interface shows the output of Docker's containers, error messages and device names as text. Something a stranger can write into a log, a web address for example, was taken for part of the page.
 - BE7000: hardware offload between LAN ports, when switched on, takes effect from the start; before, the driver loaded before the setting could be read. It is off unless you switch it on.
 - BE7000: an update no longer switches NFC back on, or its address back to the router's own, when you had changed them.
+- BE7000: **banIP has all its block lists after a start.** Lists it could not download in the first moments, before names could be looked up, were missing until banIP was reloaded by hand, and with a modem that starts more slowly than the router banIP ended altogether. The router now loads the lists, and starts banIP again if it has to, as soon as they can be downloaded.
 - BE7000: failsafe mode has Ethernet again, on LAN1; the instructions say how to reach it (an address by hand). They also no longer promise a saved crash text: the flash driver cannot write one.
 - BE7000: PPTP connections could never start, because the settings used options this pppd does not know.
 - BE7000: **Linux 6.18.68** (from 6.18.52) and the fixes OpenWrt has made since the base of this firmware, as its main branch or 25.12 has them:

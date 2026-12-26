@@ -1,0 +1,197 @@
+#!/bin/sh
+# banIP loads its block lists about 20 seconds after it is started at boot.
+# With uclient-fetch it tries each of them once, with curl for about a minute.
+# While names cannot be looked up yet, a list stays away until somebody
+# reloads banIP, without any sign of it but a line in the log. With no internet
+# connection at all, because the modem takes longer to start than the router,
+# banIP finds no WAN device, takes its rules away and ends.
+#
+# So after a start: when lists are missing, or banIP has ended like that, wait
+# until one of the lists can really be downloaded, and then reload banIP (or
+# start it again) once. Asking first keeps banIP from working through all its
+# lists for nothing, and a list that is gone from the internet for good never
+# causes a reload. The time between two tries doubles from 30 seconds to an
+# hour, and it ends after a day.
+#
+# A list counts as loaded when banIP has a copy of it in its backup directory.
+# That is in memory, so after a start it holds what was downloaded since. (The
+# sets in nftables do not tell: a list without entries has none.) One thing the
+# copies do not tell: with all countries (or providers) in one set, a copy that
+# lacks some of them looks like a complete one.
+
+BANIP=/etc/init.d/banip
+FEEDS=/etc/banip/banip.feeds
+CUSTOM=/etc/banip/banip.custom.feeds
+COUNTRIES=/etc/banip/banip.countries
+LOCK=/var/run/banIP/banIP.lock
+STATUS=/var/run/banIP/banIP.runtime.json
+PROBE=/tmp/be7000-banip.probe
+
+log() { logger -t be7000-banip "$*"; }
+opt() { uci -q get "banip.global.$1"; }
+
+# on, off (switched off or stopped by somebody), or died: it should be running
+# and has ended with an error
+state() {
+	if [ "$(opt ban_enabled)" != 1 ] || ! "$BANIP" enabled; then
+		echo off
+	elif "$BANIP" running; then
+		echo on
+	elif [ "$(jsonfilter -q -i "$STATUS" -e '@.status')" = error ]; then
+		echo died
+	else
+		echo off
+	fi
+}
+
+# banIP holds its lock from the start of a run to a few seconds after its end.
+# One that is left behind does not hold us up for longer than half an hour.
+settled() {
+	local i=0
+	while [ -d "$LOCK" ] && [ $i -lt 180 ]; do
+		sleep 10
+		i=$((i + 1))
+	done
+}
+
+# the chosen countries, those of a region included, or the chosen providers
+codes() {
+	local region
+	opt "ban_$1"
+	[ "$1" = country ] || return 0
+	for region in $(opt ban_region); do
+		awk -v r="$region" '$2 == r { print $1 }' "$COUNTRIES"
+	done
+}
+
+# the address of the list of one country or provider, as banIP puts it together
+address() {
+	case "$2" in
+	*"{$1}"*) echo "${2%%"{$1}"*}$3${2#*"{$1}"}" ;;
+	*) if [ "$1" = country ]; then echo "$2$3-aggregated.zone"; else echo "$2AS$3"; fi ;;
+	esac
+}
+
+# the enabled lists without a copy, one "name url" per line
+missing() {
+	local file dir on4 on6 feed url url4 url6 code split copy
+	dir=$(opt ban_backupdir)
+	dir=${dir:-/tmp/banIP-backup}
+
+	# allowed addresses from the internet: without them banIP may block some
+	# of these
+	[ -s "$dir/banIP.allowlist.gz" ] || for url in $(opt ban_allowurl); do
+		echo "allowlist $url"
+	done
+	# limited to the allowlist, banIP leaves lists out on purpose
+	[ "$(opt ban_allowlistonly)" != 1 ] || return 0
+
+	# banIP takes the user's file only when there is something in it
+	file=$FEEDS
+	[ -z "$(jsonfilter -q -i "$CUSTOM" -e '@[*]')" ] || file=$CUSTOM
+	on4=$(opt ban_protov4)
+	on6=$(opt ban_protov6)
+	for feed in $(opt ban_feed); do
+		case "$feed" in *[!A-Za-z0-9_-]*) continue ;; esac
+		# banIP skips a list without a rule
+		[ -n "$(jsonfilter -q -i "$file" -e "@['$feed'].rule")" ] || continue
+		url4= url6=
+		[ "$on4" != 1 ] || url4=$(jsonfilter -q -i "$file" -e "@['$feed'].url_4")
+		[ "$on6" != 1 ] || url6=$(jsonfilter -q -i "$file" -e "@['$feed'].url_6")
+		# one address for both: banIP keeps one copy, under v4
+		[ "$url6" != "$url4" ] || url6=
+		case "$feed" in
+		country | asn)
+			split=$(opt "ban_${feed}split")
+			for code in $(codes "$feed" | tr ' ' '\n' | sort -u); do
+				copy=$feed
+				[ "$split" != 1 ] || copy=$feed.$code
+				[ -z "$url4" ] || [ -s "$dir/banIP.$copy.v4.gz" ] ||
+					echo "$copy.v4 $(address "$feed" "$url4" "$code")"
+				[ -z "$url6" ] || [ -s "$dir/banIP.$copy.v6.gz" ] ||
+					echo "$copy.v6 $(address "$feed" "$url6" "$code")"
+			done ;;
+		*)
+			[ -z "$url4" ] || [ -s "$dir/banIP.$feed.v4.gz" ] || echo "$feed.v4 $url4"
+			[ -z "$url6" ] || [ -s "$dir/banIP.$feed.v6.gz" ] || echo "$feed.v6 $url6" ;;
+		esac
+	done
+}
+
+# True when one of the missing lists ($1) can be downloaded now. $2 is the time
+# we have just waited.
+reachable() {
+	local name url host insecure= rc=1
+	[ "$(opt ban_fetchinsecure)" != 1 ] || insecure=--no-check-certificate
+	while read -r name url; do
+		case "$name" in
+		tor.*)
+			# this server gives the list to an address once in half an hour and
+			# blocks those who ask more often: leave the one request to banIP
+			host=${url#*://}
+			{ [ "$2" -le 30 ] || [ "$2" -gt 1800 ]; } &&
+				nslookup "${host%%/*}" >/dev/null 2>&1 && rc=0 ;;
+		*)
+			uclient-fetch -q $insecure --timeout=20 -O "$PROBE" "$url" >/dev/null 2>&1 &&
+				[ -s "$PROBE" ] && rc=0 ;;
+		esac
+		rm -f "$PROBE"
+		[ $rc != 0 ] || break
+	done <<-EOT
+	$1
+	EOT
+	return $rc
+}
+
+names() { echo "$1" | awk '!seen[$1]++ { printf "%s%s", sep, $1; sep = " " }'; }
+
+main() {
+	local lists state next=30 waited total=0 tries=0
+	settled
+	state=$(state)
+	[ "$state" != off ] || return 0
+	lists=$(missing)
+	if [ "$state" = died ]; then
+		log "banIP ended with an error at the start; starting it again as soon as its lists can be downloaded"
+	elif [ -n "$lists" ]; then
+		log "not loaded at the start: $(names "$lists"); trying again as soon as they can be downloaded"
+	else
+		return 0
+	fi
+	while [ $total -lt 86400 ]; do
+		waited=$next
+		sleep $waited
+		total=$((total + waited))
+		next=$((next * 2))
+		[ $next -le 3600 ] || next=3600
+		settled
+		# somebody may have switched it off, or reloaded it, in the meantime
+		state=$(state)
+		[ "$state" != off ] || return 0
+		lists=$(missing)
+		[ -n "$lists" ] || [ "$state" = died ] || break
+		[ -z "$lists" ] || reachable "$lists" $waited || continue
+		# still not right after this many: not a matter of time
+		[ $tries -lt 5 ] || break
+		tries=$((tries + 1))
+		if [ "$state" = died ]; then
+			"$BANIP" start </dev/null >/dev/null 2>&1
+		else
+			"$BANIP" reload </dev/null >/dev/null 2>&1
+		fi
+		sleep 5
+		settled
+		state=$(state)
+		lists=$(missing)
+		[ -n "$lists" ] || [ "$state" = died ] || break
+	done
+	if [ "$state" = died ]; then
+		log "banIP still ends with an error, giving up until the next start"
+	elif [ -n "$lists" ]; then
+		log "still not loaded, giving up until the next start: $(names "$lists")"
+	else
+		log "all lists are loaded"
+	fi
+}
+
+main
