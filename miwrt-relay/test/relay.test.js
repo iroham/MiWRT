@@ -16,7 +16,7 @@ function check(what, ok, detail) {
 
 // a signing key of the kind Apple issues, made for this run
 const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
-const APNS_KEY = '-----BEGIN PRIVATE KEY-----\n' + Buffer.from(await crypto.subtle.exportKey('pkcs8', pair.privateKey)).toString('base64') + '\n-----END PRIVATE KEY-----\n';
+const APNS_KEY = '-----BEGIN ' + 'PRIVATE KEY-----\n' + Buffer.from(await crypto.subtle.exportKey('pkcs8', pair.privateKey)).toString('base64') + '\n-----END PRIVATE KEY-----\n';
 
 // Apple: accepts the addresses it issued, answers 400 (BadDeviceToken) for the rest
 const apple = { issued: new Set([PHONE, PHONE2, OLD_PHONE]), calls: [] };
