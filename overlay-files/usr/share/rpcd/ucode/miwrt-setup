@@ -11,6 +11,12 @@ return {
 				return setup.status();
 			}
 		},
+		// the stored passwords: status is open to a login that may only read, this call is not
+		secrets: {
+			call: function() {
+				return setup.secrets();
+			}
+		},
 		job: {
 			call: function() {
 				return setup.job();

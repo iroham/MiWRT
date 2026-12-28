@@ -113,8 +113,17 @@ export function state() {
 	return cursor().get('miwrt', 'setup', 'state') ?? 'done';
 };
 
-/* Everything the wizard fills its pages with, from the settings as they are now. On a router that took
-   its settings from the factory firmware, that is the Wi-Fi and internet connection it had there. */
+/* The stored passwords the wizard fills its fields with. Apart from status(), which a login that may
+   only read can call too. */
+export function secrets() {
+	let c = cursor();
+	return { wan_password: c.get('network', 'wan', 'password'), wifi_key: main_ifaces(c)[0]?.key ?? '',
+		guest_key: extras.guest_status().key, iot_key: extras.iot_status().key };
+};
+
+/* Everything the wizard fills its pages with, from the settings as they are now, except the stored
+   passwords (see secrets). On a router that took its settings from the factory firmware, that is the
+   Wi-Fi and internet connection it had there. */
 export function status() {
 	let c = cursor(), conn = connect();
 	let board = conn.call('system', 'board') ?? {};
@@ -151,14 +160,14 @@ export function status() {
 		imported: access('/etc/.be7000_stock_imported') == true,
 		mode: hub.is_ap(c) ? 'ap' : 'router',
 		lan: { ipaddr: split(list_of(lan.ipaddr)[0] ?? '', '/')[0], netmask: lan.netmask ?? (match(list_of(lan.ipaddr)[0] ?? '', /\/24$/) ? '255.255.255.0' : null) },
-		wan: { proto: wan.proto ?? 'dhcp', username: wan.username, password: wan.password, vlan: vlan ? +vlan[1] : null,
+		wan: { proto: wan.proto ?? 'dhcp', username: wan.username, vlan: vlan ? +vlan[1] : null,
 			ipaddr: wan.ipaddr, netmask: wan.netmask, gateway: wan.gateway, dns: list_of(wan.dns), device: base, link },
-		wifi: { ssid: first.ssid ?? '', ssid5: five?.ssid ?? first.ssid ?? '', key: first.key ?? '',
+		wifi: { ssid: first.ssid ?? '', ssid5: five?.ssid ?? first.ssid ?? '',
 			encryption: first.encryption ?? 'none', split: !same, bands: map(radios, r => r.band),
 			// the radios the Channels step can set (not one split in two for Wi-Fi 7 multi-link)
 			radios: map(filter(radios, r => (r.band in [ '2g', '5g' ]) && !r.split), r => ({ id: r.id, band: r.band, channel: r.channel ?? 'auto' })) },
-		guest: extras.guest_status(),
-		iot: extras.iot_status(),
+		guest: { ...extras.guest_status(), key: null },
+		iot: { ...extras.iot_status(), key: null },
 		protection: ag ? { where: ag.where ?? 'network', url: ag.url, username: ag.username } : { where: 'none' },
 		adguard: { installed: access('/usr/bin/AdGuardHome') == true, available: why == null, why, free_kb: free, need_kb: ADGUARD_NEED_KB, ram_mb: ram },
 		zones: sort(keys(zones()))

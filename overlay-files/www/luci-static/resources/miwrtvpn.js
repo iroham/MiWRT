@@ -20,6 +20,33 @@ function declare(method, params) {
 	return rpc.declare({ object: 'miwrt-vpn', method: method, params: params || [], reject: true });
 }
 
+// The state calls are open to a login that may only read. The link's codes and the Tailscale sign-in
+// address are secrets: they come from calls of their own that need the right to change settings, and
+// are simply missing for a login without it.
+var linkState = declare('link_state'), linkCodes = declare('link_codes');
+var tsState = declare('ts_state'), tsAuth = declare('ts_auth');
+
+function callLinkState() {
+	return linkState().then(function(st) {
+		if (!st || !st.link) return st;
+		return linkCodes().then(function(c) {
+			if (c && c.code) st.link.code = c.code;
+			if (c && c.answer) st.link.answer = c.answer;
+			return st;
+		}, function() { return st; });
+	});
+}
+
+function callTsState() {
+	return tsState().then(function(st) {
+		if (!st || !st.auth_pending) return st;
+		return tsAuth().then(function(a) {
+			st.auth_url = (a && a.auth_url) || null;
+			return st;
+		}, function() { return st; });
+	});
+}
+
 var CSS = `
 .mv-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin:12px 0 18px}
 .mv-card{padding:16px 18px;border-radius:14px;border:1px solid var(--mw-line,rgba(128,128,128,.3));background:var(--mw-surface-2,rgba(128,128,128,.05));display:flex;flex-direction:column;gap:10px;margin:0 0 14px}
@@ -71,10 +98,10 @@ return baseclass.extend({
 	callServers: declare('servers', [ 'data' ]),
 	callSubs: declare('subscriptions', [ 'data' ]),
 	callTest: declare('test', [ 'data' ]),
-	callLinkState: declare('link_state'),
+	callLinkState: callLinkState,
 	callLink: declare('link', [ 'data' ]),
 	callRelay: declare('relay'),
-	callTsState: declare('ts_state'),
+	callTsState: callTsState,
 	callTsSet: declare('ts_set', [ 'data' ]),
 	callTsInstall: declare('ts_install', [ 'data' ]),
 	callTsRemove: declare('ts_remove', [ 'data' ]),

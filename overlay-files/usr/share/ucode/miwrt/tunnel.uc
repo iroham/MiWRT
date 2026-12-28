@@ -27,6 +27,7 @@ const SUBS_JOB = RUN + '/tunnel-subs';           // exists while subscriptions a
 const CHECKING = RUN + '/tunnel-checking';       // exists while a check started from the web page runs
 const APPLIED = RUN + '/tunnel-applied';         // touched by every change that restarts the service
 const HELD = RUN + '/tunnel-held';               // the devices on the VPN wait for Xray to be installed again
+const TAKEN = RUN + '/tunnel-taken.json';        // which devices the rules held when they were last loaded
 export const XRAY = '/usr/bin/xray';
 export const TOOL = '/usr/sbin/miwrt-tunnel';
 const INIT = '/etc/init.d/miwrt-tunnel';
@@ -47,10 +48,15 @@ const MAX_SUBS = 10;
 // the router abroad checks the link with a request for this name; the inside router answers it itself
 const LINK_PING = 'check.miwrt.invalid';
 
+const SUB_HTTP = 'This subscription has an http:// address, which anyone between the router and its server can read and change. The router keeps its servers but no longer updates it: remove it and add it again with an https:// address.';
+const SUB_KEPT = 'The server in use is no longer in this subscription. The router keeps using it: choose another server when it stops working.';
+
 // Never sent through the tunnel and never reachable from the other end of a router link.
 export const PRIVATE_V4 = [ '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12',
 	'192.0.0.0/24', '192.168.0.0/16', '198.18.0.0/15', '224.0.0.0/4', '240.0.0.0/4' ];
 const PRIVATE_V6 = [ '::/128', '::1/128', 'fc00::/7', 'fe80::/10', 'ff00::/8' ];
+// The other router of a link may name networks inside these only: what home networks use.
+const HOME_V4 = [ '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16' ];
 
 // Sites of a country that stay outside the tunnel when the country is set: banks and public
 // services there often refuse foreign addresses, and domestic traffic is cheaper.
@@ -139,11 +145,6 @@ function int2ip(n) {
 	return sprintf('%d.%d.%d.%d', (n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255);
 }
 
-export function cidr_ok(c) {
-	let m = match(c ?? '', /^([0-9.]+)\/([0-9]+)$/s);
-	return m && ip2int(m[1]) != null && +m[2] >= 8 && +m[2] <= 32;
-}
-
 function cidr_net(c) {
 	let m = match(c, /^([0-9.]+)\/([0-9]+)$/s);
 	let bits = +m[2], mask = bits ? (0xffffffff << (32 - bits)) & 0xffffffff : 0;
@@ -153,6 +154,21 @@ function cidr_net(c) {
 function cidrs_overlap(a, b) {
 	let x = cidr_net(a), y = cidr_net(b), mask = x.mask & y.mask;
 	return (x.net & mask) == (y.net & mask);
+}
+
+/* A network the other router of a link may name: a private home range, written the one way the
+   firewall and Xray read it too (the network's own address, no leading zeros). */
+export function cidr_ok(c) {
+	if (type(c) != 'string') return false;
+	let m = match(c, /^([0-9.]+)\/([0-9]+)$/s);
+	if (!m || ip2int(m[1]) == null || +m[2] < 8 || +m[2] > 32) return false;
+	let x = cidr_net(c);
+	if (c != `${int2ip(x.net)}/${+m[2]}`) return false;
+	for (let h in HOME_V4) {
+		let y = cidr_net(h);
+		if ((x.mask & y.mask) == y.mask && (x.net & y.mask) == y.net) return true;
+	}
+	return false;
 }
 
 /* The router's own networks that a router link may share: the home network (lan), as CIDRs. */
@@ -176,6 +192,44 @@ function lan_ips() {
 	let out = [];
 	for (let a in (connect().call('network.interface.lan', 'status')?.['ipv4-address'] ?? [])) push(out, a.address);
 	return out;
+}
+
+/* Every network this router has an address in (home, guest, IoT, the internet side, containers). */
+function local_cidrs() {
+	let out = lan_cidrs();
+	for (let line in split(hub.run('ip -4 -o addr show 2>/dev/null'), '\n')) {
+		let m = match(line, /\sinet ([0-9.]+)(\/([0-9]+))?\s/);
+		let n = m ? ip2int(m[1]) : null, bits = m?.[3] != null ? +m[3] : 32;
+		if (n == null || bits < 1 || bits > 32) continue;
+		let c = `${int2ip(n & (0xffffffff << (32 - bits)) & 0xffffffff)}/${bits}`;
+		if (index(out, c) < 0) push(out, c);
+	}
+	return out;
+}
+
+/* A value from a pasted code or the settings file, safe to show and to log. */
+function shown(v) {
+	return substr(replace(`${v}`, /[^A-Za-z0-9.:\/_-]/g, '?'), 0, 48);
+}
+
+/* The networks of the other router that this router sends through the link: of those it named, the
+   private home ranges that meet none of this router's own networks. Checked every time the settings
+   are read, so a link stored by an older version and a network added here later are covered too.
+   Returns { ok: [...], bad: [ { net, why } ] }. */
+function peer_split(l) {
+	let mine = null, ok = [], bad = [];
+	for (let c in (type(l?.peer_lans) == 'array' ? l.peer_lans : [])) {
+		if (!cidr_ok(c)) { push(bad, { net: shown(c), why: 'it is not a private home network' }); continue; }
+		mine ??= local_cidrs();
+		let hit = filter(mine, m => cidrs_overlap(m, c))[0];
+		if (hit) push(bad, { net: c, why: `this router has the network ${hit} itself` });
+		else if (index(ok, c) < 0) push(ok, c);
+	}
+	return { ok, bad };
+}
+
+function peer_lans(l) {
+	return peer_split(l).ok;
 }
 
 // ---------- settings ----------
@@ -533,11 +587,12 @@ export function xray_config(c) {
 			// ... and one that uses the other side
 			push(outbounds, outbound({ ...ls, uuid: me.use }, 'link-use'));
 		}
+		let peer = peer_lans(l);
 		if (l.role == 'exit' && l.meet == 'self') {
 			// the inside router's offer arrives as the reverse "link-peer" (see the inbound)
-			if (length(l.peer_lans ?? [])) push(rules, { type: 'field', ip: l.peer_lans, outboundTag: 'link-peer' });
-		} else if (length(l.peer_lans ?? []))
-			push(rules, { type: 'field', ip: l.peer_lans, outboundTag: 'link-use' });
+			if (length(peer)) push(rules, { type: 'field', ip: peer, outboundTag: 'link-peer' });
+		} else if (length(peer))
+			push(rules, { type: 'field', ip: peer, outboundTag: 'link-use' });
 		push(outbounds, { tag: 'link-out', protocol: 'freedom', settings: { finalRules: link_exit_rules(l) }, streamSettings: { sockopt: { domainStrategy: 'UseIPv4', mark: LINK_MARK } } });
 		push(inbounds, { tag: 'link-check', listen: '127.0.0.1', port: LINK_SOCKS, protocol: 'socks', settings: { udp: false } });
 		if (l.role == 'inside') push(rules, { type: 'field', inboundTag: [ 'link-check' ], outboundTag: 'link-use' });
@@ -601,7 +656,7 @@ function mac_set(name, macs) {
 /* The rules for the settings c (text for nft -f). */
 export function nft_rules(c) {
 	let target = vpn_target(c), l = c.link, dev = lan_device();
-	let peer = (l && length(l.peer_lans ?? [])) ? l.peer_lans : [];
+	let peer = l ? peer_lans(l) : [];
 	let macs = filter(c.devices ?? [], m => hub.is_mac(m));
 	let t = 'table inet miwrt_tunnel {\n';
 	t += nft_set('private4', 'ipv4_addr', PRIVATE_V4);
@@ -628,6 +683,9 @@ export function nft_rules(c) {
 		}
 		t += '\t\tip daddr @private4 return\n';
 		t += `\t\tmeta nfproto ipv4 meta l4proto { tcp, udp } meta mark set ${MARK} tproxy ip to :${TP_PORT} accept\n`;
+		// Xray carries TCP and UDP only: a ping or another protocol would pass beside the tunnel
+		// (to the router's own public address it may still go)
+		t += '\t\tmeta nfproto ipv4 fib daddr type != local drop\n';
 		// IPv6 would pass beside the tunnel
 		t += `\t\tmeta nfproto ipv6 ip6 daddr != { ${join(', ', PRIVATE_V6)} } drop\n`;
 	}
@@ -643,6 +701,41 @@ export function nft_rules(c) {
 	return t;
 }
 
+/* Do the rules of the settings s ({ on, who, macs }) hold the device with this address? */
+function taken(s, mac) {
+	if (!s?.on) return false;
+	if (s.who == 'selected') return index(s.macs ?? [], mac) >= 0;
+	if (s.who == 'except') return index(s.macs ?? [], mac) < 0;
+	return true;
+}
+
+/* A connection that was open before the rules changed can sit in the firewall's flow table (flow
+   offloading), where its packets no longer pass the rules: it would go on beside the VPN, or through
+   it after the VPN is off. Deleting its conntrack entry ends it, as the kernel takes a flow out of
+   the table when its entry dies. Only for the devices the change is about, and only when it changes
+   who is held. c is null when the rules are removed. */
+function connections_end(c) {
+	let now = (c && vpn_target(c)) ? { on: true, who: c.who, macs: filter(c.devices ?? [], m => hub.is_mac(m)) } : { on: false };
+	let was = hub.load(TAKEN, null);
+	if (type(was) != 'object') was = { on: false };
+	if (sprintf('%J', now) == sprintf('%J', was) || !now.on && !was.on) return;
+	mkdir(RUN);
+	hub.save(TAKEN, now);
+	let cmd = '';
+	for (let line in split(hub.run(`ip neigh show dev ${q(lan_device())} 2>/dev/null`), '\n')) {
+		let m = match(line, /^([0-9a-fA-F:.]+) .*lladdr ([0-9a-fA-F:]{17})( |$)/);
+		if (!m || match(m[1], /^fe80:/i) || taken(now, lc(m[2])) == taken(was, lc(m[2]))) continue;
+		cmd += `conntrack -D -f ${index(m[1], ':') >= 0 ? 'ipv6' : 'ipv4'} -s ${q(m[1])} >/dev/null 2>&1\n`;
+	}
+	if (!length(cmd)) return;
+	// the tool is not part of older images; an update keeps the settings but not always the packages
+	if (system('command -v conntrack >/dev/null 2>&1') != 0) {
+		system([ 'logger', '-t', 'miwrt-tunnel', 'conntrack is not installed: connections opened before the VPN rules changed go on until they end by themselves' ]);
+		return;
+	}
+	system(cmd + 'true');
+}
+
 /* block: devices on the VPN get no further instead of being sent to Xray. For when the full rules are
    refused, such as without the kernel's transparent proxy. */
 export function nft_apply(c, block) {
@@ -656,6 +749,7 @@ export function nft_apply(c, block) {
 	unlink(f);
 	let m = match(out, /__RC:([0-9]+)\s*$/);
 	if (!m || m[1] != '0') return trim(replace(out, /__RC:[0-9]+\s*$/, ''));
+	connections_end(c);
 	return null;
 }
 
@@ -668,6 +762,7 @@ export function paused_changed() {
 
 export function nft_clear() {
 	system('nft delete table inet miwrt_tunnel >/dev/null 2>&1');
+	connections_end(null);
 }
 
 export function route_on() {
@@ -775,6 +870,8 @@ export function write_config(c) {
 	system([ 'chmod', '700', DIR ]);
 	let cfg = xray_config(c);
 	if (type(cfg) == 'string') return cfg;
+	for (let b in peer_split(c.link).bad)
+		system([ 'logger', '-t', 'miwrt-tunnel', `router link: the other router's network ${b.net} is not used, ${b.why}` ]);
 	// a name of its own: two changes in quick succession must not write into one file
 	let tmp = DIR + `/config.${rand_hex(4)}.json`;
 	writefile(tmp, '');
@@ -898,7 +995,8 @@ export function state(fresh) {
 		countries: keys(COUNTRIES),
 		status: { state: st, running, health: target ? hub.load(HEALTH, null) : null, rate: rates(target), checking: !older(CHECKING, 20) },
 		servers,
-		subscriptions: map(c.subscriptions, s => ({ id: s.id, name: s.name, host: match(s.url, /^https?:\/\/([^\/:?#]+)/)?.[1], updated: s.updated, count: s.count, error: s.error })),
+		subscriptions: map(c.subscriptions, s => ({ id: s.id, name: s.name, host: match(s.url, /^https?:\/\/([^\/:?#]+)/)?.[1], updated: s.updated, count: s.count,
+			error: match(s.url, /^https:\/\//) ? s.error : SUB_HTTP })),
 		// a test whose program died (out of memory) does not count as running for ever
 		tests: tests ? { running: !!tests.running && time() - (tests.time ?? 0) < 180, time: tests.time } : null,
 		subs_updating: subs_running(),
@@ -998,7 +1096,8 @@ function fetch_text(url, via_tunnel) {
 	mkdir(DIR);
 	let f = DIR + `/fetch.${rand_hex(4)}.tmp`;
 	let proxy = via_tunnel ? `-x socks5h://127.0.0.1:${SOCKS_PORT}` : '';
-	let rc = system(`curl -s -f -L -m 25 --max-filesize 1048576 -A MiWRT ${proxy} -o ${f} ${q(url)} >/dev/null 2>&1`);
+	// https only, also after a redirect: over plain http anyone on the way could put in servers of their own
+	let rc = system(`curl -s -f -L --proto =https --proto-redir =https -m 25 --max-filesize 1048576 -A MiWRT ${proxy} -o ${f} ${q(url)} >/dev/null 2>&1`);
 	let text = rc == 0 ? readfile(f) : null;
 	unlink(f);
 	return text;
@@ -1006,8 +1105,10 @@ function fetch_text(url, via_tunnel) {
 
 /* Fetches one subscription and puts its servers in place of the old ones. Returns an error text or null. */
 function sub_refresh(c, sub) {
-	let text = fetch_text(sub.url, false);
-	if (text == null && service_running() && vpn_target(c)) text = fetch_text(sub.url, true);
+	if (!match(sub.url, /^https:\/\//)) { sub.error = SUB_HTTP; return sub.error; }
+	// through the VPN when it is up, so that the provider does not see which subscription is asked for
+	let text = (service_running() && vpn_target(c)) ? fetch_text(sub.url, true) : null;
+	if (text == null) text = fetch_text(sub.url, false);
 	if (text == null) { sub.error = 'The router could not download this subscription.'; return sub.error; }
 	let r = parse_many(text);
 	if (!length(r.servers)) { sub.error = 'The subscription has no server the router can use.'; return sub.error; }
@@ -1051,8 +1152,16 @@ export function subs_update_now(id) {
 		now.servers = [ ...filter(now.servers, s => !done[s.source ?? '']), ...filter(c.servers, s => done[s.source ?? ''] && alive[s.source]) ];
 		for (let i, sub in now.subscriptions) if (done[sub.id]) now.subscriptions[i] = done[sub.id];
 		if (now.server && now.server != 'link' && !find_server(now, now.server)) {
-			now.server = length(now.servers) ? now.servers[0].id : null;
-			if (!now.server) now.enabled = false;
+			// the server in use is gone from the new answer: its record stays and the subscription says
+			// so, rather than the VPN moving to a server nobody chose
+			let cur = find_server(was, was.server);
+			if (cur && done[cur.source ?? ''] && alive[cur.source]) {
+				push(now.servers, cur);
+				for (let sub in now.subscriptions) if (sub.id == cur.source) sub.error = SUB_KEPT;
+			} else {
+				now.server = length(now.servers) ? now.servers[0].id : null;
+				if (!now.server) now.enabled = false;
+			}
 		}
 		if (!now.server && length(now.servers)) now.server = now.servers[0].id;
 		store(now);
@@ -1068,7 +1177,7 @@ export function subs_update_now(id) {
 export function subs_action(b) {
 	if (b.action == 'add') {
 		let url = trim(b.url ?? '');
-		if (!match(url, /^https?:\/\/[^[:space:]'"]+$/s) || length(url) > 1024) return 'Enter the subscription address (https://…).';
+		if (!match(url, /^https:\/\/[^[:space:]'"]+$/s) || length(url) > 1024) return 'Enter the subscription address (https://…).';
 		let c = conf();
 		if (length(c.subscriptions) >= MAX_SUBS) return 'The router keeps up to 10 subscriptions.';
 		if (length(filter(c.subscriptions, s => s.url == url))) return 'This subscription is already in the list.';
@@ -1140,7 +1249,8 @@ export function subs_update_job(id) {
 /* Daily refresh of subscriptions, from the 30 s pass. */
 export function subs_due() {
 	let c = conf();
-	for (let s in c.subscriptions) if (time() - (s.updated ?? 0) > 86400 && time() - (s.tried ?? 0) > 3600) return true;
+	// (one with an http:// address is never fetched: see sub_refresh)
+	for (let s in c.subscriptions) if (match(s.url, /^https:\/\//) && time() - (s.updated ?? 0) > 86400 && time() - (s.tried ?? 0) > 3600) return true;
 	return false;
 }
 
@@ -1248,6 +1358,22 @@ function check_overlap(mine, theirs) {
 	return null;
 }
 
+/* The networks a pasted code names, or a text saying which of them cannot be taken. */
+function code_lans(o) {
+	let lans = type(o.lans) == 'array' ? o.lans : [];
+	if (length(lans) > 16) return 'This code names too many networks.';
+	for (let c in lans) if (!cidr_ok(c))
+		return `This code names the network ${shown(c)}, which is not a private home network (10.x.x.x, 172.16.x.x to 172.31.x.x or 192.168.x.x). Nothing was changed. If the code comes from the other router, switch off sharing its home network there, or change its address range, and take the new code.`;
+	return lans;
+}
+
+/* The same for a network of the other router that this router has itself, beside its home network
+   (guest, IoT, the internet side, containers). */
+function check_local(theirs) {
+	let r = peer_split({ peer_lans: theirs });
+	return length(r.bad) ? `The other router's network ${r.bad[0].net} cannot be reached through the link: ${r.bad[0].why}. Change the address range on one side, then take a new code.` : null;
+}
+
 /* The relay server's configuration (exit, meeting point "relay"): Xray on any server abroad. */
 export function relay_config(l) {
 	l = l ?? conf().link;
@@ -1271,21 +1397,28 @@ export function relay_config(l) {
 	};
 }
 
-function public_link(l) {
+/* bare: without the link code and the answer code. The link code holds the link's keys, so the web
+   interface gives the codes only to a login that may change settings (link_codes). */
+function public_link(l, bare) {
 	if (!l) return null;
 	let out = { role: l.role, meet: l.meet, name: l.name, peer_name: l.peer_name, share_lan: !!l.share_lan, lans: l.lans,
-		peer_lans: l.peer_lans ?? [], address: l.peer?.host, port: l.peer?.port, internet: l.internet !== false,
+		peer_lans: peer_lans(l), address: l.peer?.host, port: l.peer?.port, internet: l.internet !== false,
 		created: l.created, health: hub.load(RUN + '/link-health.json', null) };
-	if (l.role == 'exit') out.code = link_code(l);
-	if (l.role == 'inside') out.answer = answer_code(l);
+	if (l.role == 'exit' && !bare) out.code = link_code(l);
+	if (l.role == 'inside' && !bare) out.answer = answer_code(l);
 	if (l.role == 'exit' && l.meet == 'relay') out.relay_target = l.relay.target;
 	return out;
 }
 
-export function link_state() {
+export function link_codes() {
+	let l = conf().link;
+	return { code: l?.role == 'exit' ? link_code(l) : null, answer: l?.role == 'inside' ? answer_code(l) : null };
+}
+
+export function link_state(bare) {
 	let c = conf(), l = c.link;
 	let wan = wan_ipv4();
-	return { engine: engine_installed(), link: public_link(l), lans: lan_cidrs(), wan_public: public_v4(wan), wan_address: public_v4(wan) ? wan : null,
+	return { engine: engine_installed(), link: public_link(l, bare), lans: lan_cidrs(), wan_public: public_v4(wan), wan_address: public_v4(wan) ? wan : null,
 		targets: REALITY_TARGETS };
 }
 
@@ -1362,14 +1495,16 @@ export function link_action(b) {
 			let o = decode_code(b.code, 'miwrt-link:');
 			if (!o || o.v != 1 || !host_ok(o.h) || !port_ok(o.p) || !match(o.pbk ?? '', /^[A-Za-z0-9_-]{43}$/s) || !match(o.r ?? '', /^[0-9a-f-]{36}$/s) || !match(o.u ?? '', /^[0-9a-f-]{36}$/s))
 				return 'This is not a valid router link code.';
-			let peer_lans = filter(type(o.lans) == 'array' ? o.lans : [], cidr_ok);
+			let peer_lans = code_lans(o);
+			if (type(peer_lans) == 'string') return peer_lans;
 			if (l) {
 				// the same link's code again (the router abroad shares its network now, or moved): taken over
 				if (l.role != 'inside' || l.ids?.in_rev != o.r || l.ids?.in_use != o.u) return 'This router already has a link. Remove it first.';
 				if (length(peer_lans) && l.share_lan) { let e = check_overlap(lan_cidrs(), peer_lans); if (e) return e; }
 				l.peer = { host: o.h, port: +o.p, sni: o.sni, pbk: o.pbk, sid: o.sid ?? '' };
 				l.peer_name = clean_name(o.n, l.peer_name ?? 'Router abroad');
-				l.peer_lans = check_overlap(lan_cidrs(), peer_lans) ? [] : peer_lans;
+				// one that meets a network of this router stays unused (see peer_split)
+				l.peer_lans = peer_lans;
 				let err = write_config(c);
 				if (err) return err;
 				store(c);
@@ -1381,7 +1516,6 @@ export function link_action(b) {
 			l = { role: 'inside', meet: null, name: clean_name(b.name, 'Router at home'), peer_name: clean_name(o.n, 'Router abroad'),
 				share_lan: !!b.share_lan, lans, peer_lans, created: time(), internet: true,
 				ids: { in_rev: o.r, in_use: o.u }, peer: { host: o.h, port: +o.p, sni: o.sni, pbk: o.pbk, sid: o.sid ?? '' } };
-			if (length(peer_lans) && check_overlap(lans, peer_lans)) l.peer_lans = [];
 			c.link = l;
 			let err = write_config(c);
 			if (err) return err;
@@ -1395,8 +1529,9 @@ export function link_action(b) {
 			if (l.role != 'exit') return 'Only the router abroad takes an answer code.';
 			let o = decode_code(b.code, 'miwrt-link-answer:');
 			if (!o || o.v != 1) return 'This is not a valid answer code.';
-			let peer_lans = filter(type(o.lans) == 'array' ? o.lans : [], cidr_ok);
-			let e = check_overlap(lan_cidrs(), peer_lans);
+			let peer_lans = code_lans(o);
+			if (type(peer_lans) == 'string') return peer_lans;
+			let e = check_overlap(lan_cidrs(), peer_lans) ?? check_local(peer_lans);
 			if (e) return e;
 			l.peer_lans = peer_lans;
 			l.peer_name = clean_name(o.n, l.peer_name ?? 'Router at home');
@@ -1438,7 +1573,7 @@ export function link_check() {
 	if (h && time() - h.time < 120) return h;
 	let r;
 	if (c.link.role == 'inside') r = check(LINK_SOCKS);
-	else if (length(c.link.peer_lans ?? [])) {
+	else if (length(peer_lans(c.link))) {
 		// the inside router answers this name itself when its side is up (see link-ping)
 		let out = hub.run(`curl -s -m 10 -o /dev/null -w '%{http_code} %{time_total}' -x socks5h://127.0.0.1:${LINK_SOCKS} http://${LINK_PING}/ 2>/dev/null`);
 		let m = match(out, /^([0-9]{3}) ([0-9.]+)/);

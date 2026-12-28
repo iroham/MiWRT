@@ -74,7 +74,19 @@ function ts_status() {
 	try { let s = json(out); return type(s) == 'object' ? s : null; } catch (e) { return null; }
 }
 
-export function state() {
+/* The address that signs the router in, while Tailscale waits for that: whoever opens it first adds
+   the router to their own account. */
+function auth_of(st) {
+	return (st?.BackendState == 'NeedsLogin' && length(st?.AuthURL ?? '')) ? st.AuthURL : null;
+}
+
+export function auth_url() {
+	return enabled() ? auth_of(ts_status()) : null;
+}
+
+/* bare: without the sign-in address, only whether there is one. The web interface gives the address
+   only to a login that may change settings (auth_url). */
+export function state(bare) {
 	let c = cursor(), st = enabled() ? ts_status() : null;
 	let peers = [], online = 0;
 	for (let k, p in (st?.Peer ?? {})) {
@@ -83,11 +95,11 @@ export function state() {
 			addresses: p.TailscaleIPs ?? [], id: p.ID });
 	}
 	peers = sort(peers, (a, b) => (b.online - a.online) || (a.name < b.name ? -1 : 1));
-	return {
+	let out = {
 		installed: installed(), in_image: in_image(), removable: installed() && !in_image(), blocker: blocker(), job: job(),
 		enabled: enabled(),
 		backend: st?.BackendState,           // NoState, NeedsLogin, NeedsMachineAuth, Starting, Running, Stopped
-		auth_url: (st?.BackendState == 'NeedsLogin' && length(st?.AuthURL ?? '')) ? st.AuthURL : null,
+		auth_url: auth_of(st),
 		name: st?.Self?.HostName, tailnet: st?.CurrentTailnet?.Name, addresses: st?.Self?.TailscaleIPs ?? [],
 		online: st?.Self?.Online, health: st?.Health ?? [],
 		peers: slice(peers, 0, 100), peers_online: online,
@@ -99,6 +111,8 @@ export function state() {
 		},
 		vpn_available: access('/etc/miwrt/tunnel.json') == true
 	};
+	if (bare) { out.auth_pending = out.auth_url != null; out.auth_url = null; }
+	return out;
 }
 
 export function install() {

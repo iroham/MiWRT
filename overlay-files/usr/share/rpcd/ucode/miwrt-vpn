@@ -36,10 +36,14 @@ return {
 		servers: call(d => tunnel.servers_action(d)),
 		subscriptions: call(d => tunnel.subs_action({ ...d, background: true })),
 		test: call(d => tunnel.test(d)),
-		link_state: { call: function() { return tunnel.link_state(); } },
+		// link_state and ts_state are open to a login that may only read: the link's codes and the
+		// Tailscale sign-in address are secrets and come from calls that need the right to change settings
+		link_state: { call: function() { return tunnel.link_state(true); } },
+		link_codes: { call: function() { return tunnel.link_codes(); } },
 		link: call(d => tunnel.link_action(d)),
 		relay: { call: function() { let r = tunnel.relay_config(); return r ? { config: r, image: 'ghcr.io/xtls/xray-core:26.11.9' } : { error: 'This router does not use a relay server.' }; } },
-		ts_state: { call: function() { return ts.state(); } },
+		ts_state: { call: function() { return ts.state(true); } },
+		ts_auth: { call: function() { return { auth_url: ts.auth_url() }; } },
 		ts_set: call(d => ts.set(d)),
 		ts_install: call(d => ts.install()),
 		ts_remove: call(d => ts.remove()),

@@ -217,6 +217,9 @@ return view.extend({
 					E('button', { 'class': 'btn', 'click': function() {
 						callRead(s.name).then(function(res) {
 							self.editor(s.name, (res && res.data && res.data.compose) || '', false);
+						}).catch(function(e) {
+							// a login that may only read does not get the file: it often holds passwords
+							ui.addNotification(null, E('p', {}, [ e.message || String(e) ]), 'danger');
 						});
 					} }, _('Править')),
 					' ',

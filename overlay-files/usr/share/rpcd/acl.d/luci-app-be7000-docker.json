@@ -3,12 +3,12 @@
 		"description": "Docker stacks and maintenance",
 		"read": {
 			"ubus": {
-				"be7000-docker": [ "status", "df", "stacks", "stack_read", "firewall_status" ]
+				"be7000-docker": [ "status", "df", "stacks", "firewall_status" ]
 			}
 		},
 		"write": {
 			"ubus": {
-				"be7000-docker": [ "prune", "firewall_fix", "stack_write", "stack_up", "stack_down", "stack_pull", "stack_logs", "stack_remove" ]
+				"be7000-docker": [ "prune", "firewall_fix", "stack_read", "stack_write", "stack_up", "stack_down", "stack_pull", "stack_logs", "stack_remove" ]
 			}
 		}
 	}

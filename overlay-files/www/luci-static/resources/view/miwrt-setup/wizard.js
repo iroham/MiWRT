@@ -23,6 +23,7 @@ const COUNTRIES = ('AD AE AF AG AI AL AM AO AR AS AT AU AW AX AZ BA BB BD BE BF 
 	'UG US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW').split(' ');
 
 const callStatus = rpc.declare({ object: 'miwrt-setup', method: 'status' });
+const callSecrets = rpc.declare({ object: 'miwrt-setup', method: 'secrets', reject: true });
 const callTest = rpc.declare({ object: 'miwrt-setup', method: 'adguard_test', params: [ 'url', 'username', 'password' ] });
 const callApply = rpc.declare({ object: 'miwrt-setup', method: 'apply', params: [ 'config' ] });
 const callSkip = rpc.declare({ object: 'miwrt-setup', method: 'skip' });
@@ -2273,6 +2274,20 @@ function render(focusId) {
 	}
 }
 
+/* The stored passwords come from a call of their own, which needs the right to change settings: for a
+   login without it those fields start empty. Asked twice, so that one lost request does not empty them
+   for the administrator. */
+function withSecrets(status) {
+	if (!status || typeof status != 'object') return status;
+	return callSecrets().catch(() => callSecrets()).then(s => {
+		(status.wan = status.wan || {}).password = s.wan_password;
+		(status.wifi = status.wifi || {}).key = s.wifi_key || '';
+		if (status.guest) status.guest.key = s.guest_key;
+		if (status.iot) status.iot.key = s.iot_key;
+		return status;
+	}).catch(() => status);
+}
+
 return view.extend({
 	load() {
 		const css = new Promise(resolve => {
@@ -2282,7 +2297,7 @@ return view.extend({
 			link.onload = link.onerror = () => resolve();
 			document.head.appendChild(link);
 		});
-		return Promise.all([ callStatus(), css, Promise.resolve().then(fetchJob).catch(() => null) ]);
+		return Promise.all([ callStatus().then(withSecrets), css, Promise.resolve().then(fetchJob).catch(() => null) ]);
 	},
 
 	render([ status, , job ]) {

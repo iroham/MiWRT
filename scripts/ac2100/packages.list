@@ -49,6 +49,9 @@ tcpdump-mini
 
 # the VPN's transparent proxy (Xray itself installs from the MiWRT feed when asked for)
 kmod-nft-tproxy
+# ends the open connections of a device when it is put on the VPN or taken off it: with flow
+# offloading they would go on beside the new rules
+conntrack
 
 # Not in this image, on purpose: banip (128 MB of RAM is too little for the
 # usual block lists; it installs from the official feed when wanted), Docker,

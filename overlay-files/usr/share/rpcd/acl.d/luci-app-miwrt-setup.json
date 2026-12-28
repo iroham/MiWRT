@@ -9,7 +9,7 @@
 		},
 		"write": {
 			"ubus": {
-				"miwrt-setup": [ "adguard_test", "apply", "scan_start", "skip" ]
+				"miwrt-setup": [ "secrets", "adguard_test", "apply", "scan_start", "skip" ]
 			}
 		}
 	}
