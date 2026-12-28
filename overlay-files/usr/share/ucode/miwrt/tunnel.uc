@@ -196,24 +196,28 @@ function lan_ips() {
 }
 
 /* Every network this router has an address in (home, guest, IoT, the internet side, containers) or a
-   route to (behind WireGuard or Tailscale, say). A route wider than a /16 does not count: providers
-   hand out such ones for a whole private range, 10.0.0.0/8 for their television for example. */
+   route to (behind WireGuard or Tailscale, say). Of the routes, only networks from /17 to /31 inside
+   the home ranges count: providers hand out wider ones for a whole range (10.0.0.0/8 for their
+   television, 192.168.0.0/16), and a single address is a gateway or the far end of a dial-up line,
+   which must not take the whole network around it away from the other router. */
 function local_cidrs() {
-	let out = lan_cidrs();
-	let add = (ip, len, least) => {
-		let n = ip2int(ip), bits = len != null ? +len : 32;
-		if (n == null || bits < least || bits > 32) return;
+	let out = lan_cidrs(), seen = {};
+	for (let c in out) seen[c] = true;
+	let add = (ip, bits) => {
+		let n = ip2int(ip);
+		if (n == null || bits < 1 || bits > 32) return;
 		let c = `${int2ip(n & (0xffffffff << (32 - bits)) & 0xffffffff)}/${bits}`;
-		if (index(out, c) < 0) push(out, c);
+		if (!seen[c]) { seen[c] = true; push(out, c); }
 	};
 	for (let line in split(hub.run('ip -4 -o addr show 2>/dev/null'), '\n')) {
 		let m = match(line, /\sinet ([0-9.]+)(\/([0-9]+))?\s/);
-		if (m) add(m[1], m[3], 1);
+		if (m) add(m[1], m[3] != null ? +m[3] : 32);
 	}
-	// "local", "broadcast", "default" and the like start with a word
-	for (let line in split(hub.run('ip -4 route show table all 2>/dev/null'), '\n')) {
-		let m = match(line, /^([0-9.]+)(\/([0-9]+))?\s/);
-		if (m) add(m[1], m[3], 16);
+	// "local", "broadcast", "default" and the like start with a word. The filter is grep's: a table can
+	// hold thousands of routes.
+	for (let line in split(hub.run(`ip -4 route show table all 2>/dev/null | grep -E '^(10|172\\.(1[6-9]|2[0-9]|3[01])|192\\.168)\\.[0-9.]+/(1[7-9]|2[0-9]|3[01]) ' | cut -d ' ' -f 1 | sort -u`), '\n')) {
+		let m = split(line, '/');
+		if (length(m) == 2) add(m[0], +m[1]);
 	}
 	return out;
 }
@@ -1637,17 +1641,23 @@ export function held(on) {
 export function peers_check() {
 	let c = conf();
 	if (!length(c.link?.peer_lans) || !service_running()) return;
-	let had = readfile(PEERS);
-	if (had == null) return;
-	let now = peer_lans(c.link), old = filter(split(had, ' '), x => length(x) > 0);
-	let gone = filter(old, x => index(now, x) < 0);
-	if (!length(gone)) {
-		if (length(now) == length(old)) { unlink(PEERS + '.more'); return; }
-		if (!access(PEERS + '.more')) { writefile(PEERS + '.more', ''); return; }
-		if (!older(PEERS + '.more', 300)) return;
-	}
-	unlink(PEERS + '.more');
-	peers_note(c);
+	let now = peer_lans(c.link), gone;
+	// the note is read and written under the lock: of two callers at the same moment one restarts
+	let changed = hub.locked(() => {
+		let had = readfile(PEERS);
+		if (had == null) return false;
+		let old = filter(split(had, ' '), x => length(x) > 0);
+		gone = filter(old, x => index(now, x) < 0);
+		if (!length(gone)) {
+			if (length(now) == length(old)) { unlink(PEERS + '.more'); return false; }
+			if (!access(PEERS + '.more')) { writefile(PEERS + '.more', ''); return false; }
+			if (!older(PEERS + '.more', 300)) return false;
+		}
+		unlink(PEERS + '.more');
+		writefile(PEERS, join(' ', now));
+		return true;
+	});
+	if (changed !== true) return;
 	system([ 'logger', '-t', 'miwrt-tunnel', length(gone) ? `router link: ${join(', ', gone)} is a network of this router now and is no longer sent to the other router` : 'router link: a network of the other router can be used again' ]);
 	apply();
 }

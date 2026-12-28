@@ -175,19 +175,20 @@ fw_ok() {
 	fw_docker_zone_exists && fw_has_device && fw_has_forwarding docker "$wan" && fw_has_forwarding lan docker
 }
 
-# 0 when the address $1 is in one of the router's own networks
+# 0 when the address $1 is in one of the router's own networks. A network
+# given without its size counts as a /24, which home networks are.
 in_own_network() {
 	uci -q show network | awk -F= -v a="$1" -v q="'" '
 	function num(s,   p) { return split(s, p, ".") == 4 ? ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4] : -1 }
-	{ v = $2; gsub(q, "", v); split(v, w, " "); k = $1 }
-	sub(/\.ipaddr$/, "", k) { ip[k] = w[1] }
-	{ k = $1 } sub(/\.netmask$/, "", k) { mask[k] = w[1] }
+	{ v = $2; gsub(q, "", v); k = $1 }
+	sub(/\.ipaddr$/, "", k) { ip[k] = v }
+	{ k = $1 } sub(/\.netmask$/, "", k) { mask[k] = v }
 	END {
-		for (k in ip) {
-			n = split(ip[k], c, "/") > 1 ? 2 ^ (32 - c[2]) : (k in mask ? 2 ^ 32 - num(mask[k]) : 1)
-			if (num(c[1]) >= 0 && num(a) >= 0 && int(num(a) / n) == int(num(c[1]) / n)) exit 0
+		for (k in ip) for (i = split(ip[k], w, " "); i > 0; i--) {
+			n = split(w[i], c, "/") > 1 ? 2 ^ (32 - c[2]) : (k in mask ? 2 ^ 32 - num(mask[k]) : 256)
+			if (n > 0 && num(c[1]) >= 0 && num(a) >= 0 && int(num(a) / n) == int(num(c[1]) / n)) found = 1
 		}
-		exit 1
+		exit !found
 	}'
 }
 
@@ -201,21 +202,22 @@ fw_keep_forwards() {
 	while uci -q get "firewall.@redirect[$i]" >/dev/null; do
 		r="firewall.@redirect[$i]"; i=$((i + 1))
 		[ "$(uci -q get "$r.src")" = "$1" ] || continue
-		[ "$(uci -q get "$r.enabled")" != 0 ] || continue
+		case "$(uci -q get "$r.enabled")" in 0|off|false|no|disabled) continue ;; esac
 		case "$(uci -q get "$r.target")" in ''|DNAT|dnat) ;; *) continue ;; esac
 		ip="$(uci -q get "$r.dest_ip")"
 		case "$ip" in ''|*[!0-9.]*) continue ;; esac
 		[ "$(uci -q get "$r.dest")" = docker ] || ! in_own_network "$ip" || continue
 		port="$(uci -q get "$r.dest_port")"; [ -n "$port" ] || port="$(uci -q get "$r.src_dport")"
-		[ -n "$port" ] || continue
-		name="$(uci -q get "$r.name")"; [ -n "$name" ] || name="$ip:$port"
+		# fw4 knows one port or range here and passes over anything else
+		case "$port" in *[!0-9:-]*) continue ;; esac
+		name="$(uci -q get "$r.name")"; [ -n "$name" ] || name="$ip${port:+:$port}"
 		n=$((n + 1)); s="firewall.be7000_docker_fwd$n"
 		uci -q set "$s=rule"
 		uci -q set "$s.name=Docker-forward-$name"
 		uci -q set "$s.src=$1"
 		uci -q set "$s.dest=docker"
 		uci -q set "$s.dest_ip=$ip"
-		uci -q set "$s.dest_port=$port"
+		[ -z "$port" ] || uci -q set "$s.dest_port=$port"
 		uci -q set "$s.target=ACCEPT"
 		for o in proto family src_ip src_mac ipset; do
 			v="$(uci -q get "$r.$o")"

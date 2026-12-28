@@ -188,7 +188,7 @@ uc "import * as t from 'miwrt.tunnel'; exit(join(',', t.link_state().link.peer_l
 pass "a stored link: public ranges and this router's own networks are left out and named in the log"
 
 # a network of this router comes up and goes while the link runs (the internet side after a power cut)
-peer4() { nft list set inet miwrt_tunnel peer4 | tr -d ' \n' | sed -n 's/.*elements={\([^}]*\)}.*/\1/p'; }
+peer4() { nft list set inet miwrt_tunnel peer4 | tr -d ' \t\n' | sed -n 's/.*elements={\([^}]*\)}.*/\1/p' | tr ',' '\n' | sort | tr '\n' ',' | sed 's/,$//'; }
 xray4() { grep -o '"192\.168\.[0-9.]*/24"\|"10\.[0-9.]*/[0-9]*"' "$T/tmp/miwrt/tunnel/config.json" | tr -d '"' | grep -vx '10.0.0.0/8' | sort -u | tr '\n' ',' | sed 's/,$//'; }
 restarts() { settle; grep -c '^restart$' "$T/init.log" 2>/dev/null || true; }
 same() { [ "$(peer4)" = "$1" ] && [ "$(xray4)" = "$1" ] || fail "$2: the rules send $(peer4), Xray $(xray4), expected $1"; }
@@ -212,6 +212,15 @@ conf false all '[]' "$(inside '[ "10.8.0.0/24", "10.20.0.0/16", "192.168.7.0/24"
 ip route add 10.8.0.0/24 dev guest0 table 52; ip route add 10.0.0.0/8 dev guest0
 tool prepare; same 10.20.0.0/16,192.168.7.0/24 "with routes"
 ip route del 10.8.0.0/24 table 52; ip route del 10.0.0.0/8 dev guest0
+# nor a single address (the far end of a dial-up line, a gateway) for the whole network around it
+ip route add 192.168.0.0/16 dev guest0; ip addr add 100.64.5.7 peer 10.20.0.1/32 dev guest0; ip route add 192.168.7.1 dev guest0
+tool prepare; same 10.20.0.0/16,10.8.0.0/24,192.168.7.0/24 "with a provider's routes"
+ip route del 192.168.0.0/16 dev guest0; ip addr del 100.64.5.7 peer 10.20.0.1/32 dev guest0; ip route del 192.168.7.1 dev guest0
+# three callers at the same moment: one restart
+conf false all '[]' "$(inside '[ "192.168.0.0/24", "192.168.7.0/24" ]')"; tool prepare; : > "$T/init.log"
+ip addr add 192.168.0.2/24 dev guest0; tool peers & a=$!; tool peers & b=$!; tool peers; wait $a $b
+[ "$(restarts)" = 1 ] || fail "three callers at once restart the VPN $(restarts) times"
+ip addr del 192.168.0.2/24 dev guest0
 rm -f "$T/running" "$T/tmp/miwrt/tunnel-peers"
 pass "a network of this router that comes or goes while the link runs: rules and Xray follow together"
 

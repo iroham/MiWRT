@@ -362,7 +362,7 @@ export function firmware(check) {
 	let cur = out.installed?.version ?? (length(desc) ? split(desc, ' ')[0] : null), latest = out.latest?.latest;
 	return { current: cur, description: board.release?.description, built: out.installed?.date,
 		latest, latest_name: out.latest?.name, published: out.latest?.published_at, notes: substr(out.latest?.body ?? '', 0, 4000),
-		checked_at: +(out.latest?.checked_at ?? 0), update_available: !!(latest && cur && latest != cur) };
+		checked_at: +(out.latest?.checked_at ?? 0), update_available: !!(latest && cur && (latest != cur || out.latest?.available)) };
 };
 
 // ---------- blocked threats (banIP) ----------

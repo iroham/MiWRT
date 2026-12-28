@@ -82,7 +82,8 @@ cat > "$T/psin" <<'W'
    23 root      1 S    curl -s https://sub.example.net?t=SECRETshort
    24 root      1 S    curl -s -u admin:SECRETpw http://192.168.1.2:3000/control/status
    25 root      1 S    curl -s -uadmin:SECRETpw http://192.168.1.2:3000/
-   26 root      1 S    /usr/sbin/uhttpd -f -h /www -r router -x /cgi-bin -u /ubus -p 0.0.0.0:80
+   26 root      1 S    curl -sS -su admin:SECRETpw http://192.168.1.2:3000/x
+   27 root      1 S    /usr/sbin/uhttpd -f -h /www -r router -x /cgi-bin -u /ubus -p 0.0.0.0:80
 W
 be7000_lines_without_secrets < "$T/psin" > "$T/ps"
 grep SECRET "$T/ps" && fail "a secret is in the list of programs"
@@ -91,7 +92,7 @@ for k in "dnsmasq -C /var/etc/dnsmasq.conf -k -x /var/run/dnsmasq/dnsmasq.pid" "
 	"openconnect" "@host.example/" "mosquitto_pub" "://sub.example.net/" "http://192.168.1.2:3000/" "uhttpd -f -h /www -r router -x /cgi-bin -u /ubus -p 0.0.0.0:80"; do
 	grep -qF -- "$k" "$T/ps" || fail "the list of programs is damaged: $k"
 done
-[ "$(wc -l < "$T/ps")" = 26 ] || fail "lines of the list of programs are lost"
+[ "$(wc -l < "$T/ps")" = 27 ] || fail "lines of the list of programs are lost"
 
 # the system log goes through the same filter, and keeps what a fault is found with
 cat > "$T/login" <<'W'

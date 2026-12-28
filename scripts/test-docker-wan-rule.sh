@@ -28,7 +28,7 @@ R=firewall.be7000_docker_wan_in
 config() {
 	: > "$T/calls"; : > "$T/syslog"
 	printf "config globals 'globals'\n\toption data_root '/opt/docker/'\n" > "$T/cfg/dockerd"
-	printf "config interface 'lan'\n\toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n\nconfig interface 'guest'\n\toption ipaddr '172.20.0.1/16'\n" > "$T/cfg/network"
+	printf "config interface 'lan'\n\tlist ipaddr '192.168.1.1/24'\n\tlist ipaddr '10.9.0.1/24'\n\nconfig interface 'guest'\n\toption ipaddr '172.20.0.1/16'\n" > "$T/cfg/network"
 	printf "config core 'main'\n\toption lang 'auto'\n" > "$T/cfg/luci"
 	cat > "$T/cfg/firewall" <<W
 config defaults
@@ -134,14 +134,18 @@ redirect proxy lan 172.18.0.5 "	option dest_port '443'
 	option src_ip '203.0.113.0/24'"
 redirect 'My Vault' docker 172.17.0.3
 redirect off docker 172.17.0.4 "	option enabled '0'"
+redirect offword docker 172.17.0.4 "	option enabled 'off'"
+redirect second-lan lan 10.9.0.20
 redirect guest-host lan 172.20.3.4
+printf "\nconfig redirect\n\toption name 'everything'\n\toption src 'wan'\n\toption dest 'docker'\n\toption proto 'all'\n\toption dest_ip '172.17.0.8'\n" >> "$T/cfg/firewall"
 redirect snat docker 172.17.0.6 "	option target 'SNAT'"
 docker wan-rule
 F=firewall.be7000_docker_fwd
-[ "$(uci -q show firewall | grep '=rule$' | tr '\n' ' ')" = "${F}1=rule ${F}2=rule $R=rule " ] || fail "the forwards to containers did not get their rules, in front of the other one: $(uci -q show firewall | grep '=rule$')"
+[ "$(uci -q show firewall | grep '=rule$' | tr '\n' ' ')" = "${F}1=rule ${F}2=rule ${F}3=rule $R=rule " ] || fail "the forwards to containers did not get their rules, in front of the other one: $(uci -q show firewall | grep '=rule$')"
 [ "$(get ${F}1.name) $(get ${F}1.dest) $(get ${F}1.dest_ip) $(get ${F}1.dest_port) $(get ${F}1.proto) $(get ${F}1.src_ip) $(get ${F}1.target)" = "Docker-forward-proxy docker 172.18.0.5 443 tcp 203.0.113.0/24 ACCEPT" ] || fail "rule of the first forward: $(uci -q show ${F}1)"
 [ "$(get ${F}2.name) $(get ${F}2.dest_ip) $(get ${F}2.dest_port) $(get ${F}2.proto)" = "Docker-forward-My Vault 172.17.0.3 8443 " ] || fail "rule of the second forward: $(uci -q show ${F}2)"
-grep -q "stay open.*proxy,My Vault$" "$T/syslog" || fail "the forwards that stay open are not in the log"
+[ "$(get ${F}3.name) $(get ${F}3.dest_ip) $(get ${F}3.dest_port) $(get ${F}3.proto)" = "Docker-forward-everything 172.17.0.8  all" ] || fail "rule of a forward of all ports: $(uci -q show ${F}3)"
+grep -q "stay open.*proxy,My Vault,everything$" "$T/syslog" || fail "the forwards that stay open are not in the log"
 
 # another name for the wan zone
 config internet docker
