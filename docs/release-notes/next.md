@@ -11,6 +11,28 @@ Notes for the release after 2.3.1. Rename this file to `v<version>.md` before th
 - **The router keeps the log of a Wi-Fi stall.** The system log is in memory and holds a few hours, so it was usually gone by the time somebody looked. When the radio cannot send its queue, when several devices at once do not receive its answers, or before the automatic restart after a crashed Wi-Fi core, the last lines of the Wi-Fi and the kernel are saved in `/etc/miwrt/wifi-stall.log` (the one before as `.1`; 48 KB each at most, at most one in six hours apart from restarts). They name your devices by their addresses and are part of a settings backup: look through them before you post either. The first of the three signs is one of the BE7000's driver; on the Redmi AC2100 the second one counts.
 - The Redmi AC2100 moves to **OpenWrt 25.12.7**, with its security fixes, and gets pppd 2.5.5 in addition (CVE-2026-85495, CVE-2026-75883), which 25.12.7 does not have yet.
 
+## Security
+
+A review of the whole firmware found no way into the router from the internet. What it did find is closed here:
+
+- **Updates: the signed file list now names the release it belongs to.** The updater checks that it is the release that was offered, for your router model, and newer than the installed version, so an older release or a test build can no longer be passed off as a new one. The image is checked once more right before it is installed, and the working files lie in a folder only the system can enter. Names and notes of a release are shown as plain text; before, text in them could have run as part of the page.
+- **Build: every download is checked against a fixed hash or a pinned commit**, and the build stops if one is not. The signing key is on the build machine only while packages are built and the list is signed.
+- **One device can no longer keep you from pairing a phone.** Wrong passwords are counted per device, however many addresses it uses. When something keeps guessing, devices the router has known for a day can still pair, paired phones can still make a backup, and you get an alert.
+- **The app's API answers only over https.** A request with an access key or the password on the unencrypted port is refused; only the health check and the laptop set-up commands still answer there.
+- **An ad blocker linked by https has to show the certificate it was linked with.** Existing links remember it at their next contact. If you change the certificate yourself, link the ad blocker again. The login no longer appears in the list of running programs. With an http address it still crosses your network unprotected.
+- **Router link: only private home networks of the other router are used.** A code could name any address range, public ones included, and that traffic of every device then went to the other router. Ranges that meet one of this router's own networks (home, guest, IoT, the internet side) are left out as well: if the other home uses the same range, change it on one side.
+- **VPN: nothing but TCP and UDP leaves beside the tunnel.** A ping from a device on the VPN went out directly, with your real address. It is now dropped, so a ping to the internet does not work from such a device. While Xray restarts, the devices on the VPN wait instead of going out directly.
+- **VPN: open connections end when a device is put on the VPN or taken off it**, once, and come back through the right path. Before, with flow offloading, a running download or stream could go on outside the tunnel.
+- **VPN subscriptions: https only**, fetched through the VPN when it is up. One stored with an http address keeps its servers but is no longer updated: add it again with https. When the server in use disappears from a subscription, the router keeps using it and tells you instead of picking another.
+- **A login that may only read no longer gets secrets from the web interface**: the router link's codes, the Tailscale sign-in address, stored Wi-Fi and provider passwords, the compose files of Docker stacks. The firmware ships with the administrator as the only login, for whom nothing changes.
+- BE7000: **a factory reset removes the copies of your old settings too.** With the settings on a partition, the joined slot or a USB disk, the copy the last update had left in the system slot stayed, and with a disk also the one on the built-in partition: the old password and Wi-Fi keys could come back when the disk was missing. An older MiWRT in the other system slot keeps its own copy, which a reset does not reach: think of it before you give the router away.
+- BE7000: after a factory reset the router no longer takes its name, Wi-Fi and provider login from the old factory firmware by itself. That still happens once, at the first start after the installation, and by hand at any time. By itself it takes a Wi-Fi network only if it had a WPA password of 8 to 63 characters; a band without one gets the network `OpenWrt-BE7000` with the serial number as its password. A configuration with control characters in a value is refused.
+- BE7000: **ports that Docker containers publish are closed from the internet** by a firewall rule of their own, `Docker-no-access-from-wan` (Network, Firewall, Traffic Rules). Before, one port forward on the router could open all of them. **If you rely on a container being reachable from outside, switch the rule off or put an accept rule above it**; it is not made again.
+- BE7000: saved boot logs leave out more forms of passwords, tokens and keys, in the system log lines too.
+- A fresh installation on a router whose serial number cannot be read gets a random Wi-Fi password instead of a published one. It is shown when you log in over SSH from a LAN port (`ssh root@192.168.1.1`) and in the setup assistant.
+- A flood on the IoT network is no longer repeated onto the main one: the two discovery repeaters pass a limited number of packets, far above what printers, speakers and plugs send.
+- BE7000, optional packages: security updates for unbound 1.26.3 (with the DNSSEC root key of 2024), transmission 4.1.5, openvpn 2.7.10, rsync 3.5.2, bind tools 9.20.30, git 2.50.2 and socat 1.8.1.3; the Custom Commands page runs a command only on a request of its own, so another website cannot start one in your name.
+
 ## Fixed
 
 - **Alerts from the system log never came.** Radar on 5 GHz, kernel errors and a device that keeps failing to join were looked for with a search the log reader does not understand, so nothing was ever found.
@@ -29,7 +51,7 @@ Notes for the release after 2.3.1. Rename this file to `v<version>.md` before th
 - BE7000: **banIP has all its block lists after a start.** Lists it could not download in the first moments, before names could be looked up, were missing until banIP was reloaded by hand, and with a modem that starts more slowly than the router banIP ended altogether. The router now loads the lists, and starts banIP again if it has to, as soon as they can be downloaded.
 - BE7000: failsafe mode has Ethernet again, on LAN1; the instructions say how to reach it (an address by hand). They also no longer promise a saved crash text: the flash driver cannot write one.
 - BE7000: PPTP connections could never start, because the settings used options this pppd does not know.
-- BE7000: **Linux 6.18.68** (from 6.18.52) and the fixes OpenWrt has made since the base of this firmware, as its main branch or 25.12 has them:
+- BE7000: **Linux 6.18.71** (from 6.18.52) and the fixes OpenWrt has made since the base of this firmware, as its main branch or 25.12 has them:
   - Ethernet: received packets that could be used after they were freed, or freed twice; the transmit queue that was woken was not always the one that had room; an error counter that ran backwards.
   - Wi-Fi: hostapd (a RADIUS check that read past a short attribute, use-after-free bugs, waits without end, restarts that failed), mac80211 (keys and frames of VLAN interfaces, queues after a restart), the regulatory database of September 2026.
   - pppd 2.5.5 (CVE-2026-85495, CVE-2026-75883), dnsmasq (a double free and other crashes and security fixes), odhcpd (over-reads that any device on the network could cause), dropbear 2026.95, mbedtls 3.6.8, openssl 3.5.10, the CA certificates, and fixes in busybox, procd, base-files, umdns, uclient, ucode and uhttpd.
@@ -46,6 +68,7 @@ Notes for the release after 2.3.1. Rename this file to `v<version>.md` before th
 
 ## Good to know
 
+- The Redmi AC2100 keeps the kernel of OpenWrt 25.12.7 (6.12.122) until OpenWrt releases the next version.
 - The Redmi AC2100 uses the Wi-Fi drivers of OpenWrt 25.12.7 as they are (MediaTek), so the driver fixes above do not concern it, and MiWRT does not build AmneziaWG for it.
 - BE7000: packages for this release are in a feed of their own (`feed/main-d958caf-3`), because pppd loads only plugins built for its own version. A router on an earlier release keeps the feed that fits it.
 - pppd now refuses `chap-secrets` and `pap-secrets` files that others can read. Connections set up in the web interface do not use them; if you edited these files yourself, `chmod 600` them.

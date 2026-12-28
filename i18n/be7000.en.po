@@ -1153,6 +1153,9 @@ msgstr "Paste it on the router abroad so that its devices can reach this home ne
 msgid "Вставьте этот код на втором роутере: Связь роутеров, «Этот роутер подключается ко второму». Код открывает доступ к вашему интернету, передавайте его только тому, кому доверяете."
 msgstr "Paste this code on the other router: Router link, “This router connects to the other one”. The code gives access to your internet; share it only with people you trust."
 
+msgid "Код виден только тому, кто вправе менять настройки роутера."
+msgstr "The code is shown only to a login that may change the router's settings."
+
 msgid "Выбрать"
 msgstr "Use"
 

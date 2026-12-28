@@ -107,7 +107,8 @@ Step 5. First contact
     serial number WITHOUT the slash. The label prints the serial as five
     digits, a slash and eight more characters; type the digits and the eight
     characters as printed and leave the slash out. If the serial could not be
-    read the password is miwrt-ac2100 and the system log says so. Change it.
+    read the router makes up a random password: connect by cable and log in with
+    ssh root@192.168.1.1 to see it, or open the setup assistant. Change it.
   - Status, Overview and the console greeting show
     "MiWRT <version> ... (Redmi AC2100, OpenWrt 25.12.7)"; scripts see
     OpenWrt 25.12.7.
