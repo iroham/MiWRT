@@ -1,0 +1,56 @@
+luci-app-attendedsysupgrade: install needs write access, rebuilders as text
+
+LuCI's a47ddeb3 and 39d730bd, taken as they are: an account with read access
+only could start the installation of an uploaded image, and the addresses of
+the rebuilders and the file names in their answers went into the page as HTML.
+
+diff --git a/applications/luci-app-attendedsysupgrade/htdocs/luci-static/resources/view/attendedsysupgrade/overview.js b/applications/luci-app-attendedsysupgrade/htdocs/luci-static/resources/view/attendedsysupgrade/overview.js
+--- a/applications/luci-app-attendedsysupgrade/htdocs/luci-static/resources/view/attendedsysupgrade/overview.js
++++ b/applications/luci-app-attendedsysupgrade/htdocs/luci-static/resources/view/attendedsysupgrade/overview.js
+@@ -425,9 +425,9 @@
+ 							} else if (image.sha256_unsigned == this.sha256_unsigned) {
+ 								view.innerText = '✅ %s'.format(server);
+ 							} else {
+-								view.innerHTML = `⚠️ ${server} (<a href="${server}/store/${
+-									response.bin_dir
+-								}/${image.name}">${_('Download')}</a>)`;
++								view.replaceChildren(`⚠️ ${server} (`, E('a', {
++									href: `${server}/store/${response.bin_dir}/${image.name}`
++								}, [ _('Download') ]), ')');
+ 							}
+ 						}
+ 						break;
+@@ -459,9 +459,9 @@
+ 				firmware
+ 			);
+ 			poll.add(this.rebuilder_polls[rebuilder], 5);
+-			document.getElementById(
+-				'rebuilder_status'
+-			).innerHTML += `<p id="${rebuilder}">⏳ ${rebuilder}</p>`;
++			document.getElementById('rebuilder_status').append(
++				E('p', { id: rebuilder }, [ `⏳ ${rebuilder}` ])
++			);
+ 		}
+ 		poll.start();
+ 	},
+diff --git a/applications/luci-app-attendedsysupgrade/root/usr/share/rpcd/acl.d/luci-app-attendedsysupgrade.json b/applications/luci-app-attendedsysupgrade/root/usr/share/rpcd/acl.d/luci-app-attendedsysupgrade.json
+--- a/applications/luci-app-attendedsysupgrade/root/usr/share/rpcd/acl.d/luci-app-attendedsysupgrade.json
++++ b/applications/luci-app-attendedsysupgrade/root/usr/share/rpcd/acl.d/luci-app-attendedsysupgrade.json
+@@ -4,7 +4,6 @@
+ 		"read": {
+ 			"ubus": {
+ 				"rpc-sys": [
+-					"upgrade_start",
+ 					"packagelist"
+ 				],
+ 				"system": [
+@@ -27,6 +26,9 @@
+ 				"upload"
+ 			],
+ 			"ubus": {
++				"rpc-sys": [
++					"upgrade_start"
++				],
+ 				"uci": [
+ 					"set", "commit"
+ 				]

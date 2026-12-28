@@ -1,0 +1,239 @@
+kernel patches: written again where they needed fuzz
+
+Five patches (flowtable teardown, PPP channel events, three of the BE7000's
+Ethernet driver) found their place only with patch's fuzz, because patches
+before them in this tree changed the lines around theirs. The kernel source
+that comes out is the same, byte for byte.
+
+diff --git a/target/linux/generic/hack-6.18/768-net-ppp-publish-channel-lifecycle-events.patch b/target/linux/generic/hack-6.18/768-net-ppp-publish-channel-lifecycle-events.patch
+--- a/target/linux/generic/hack-6.18/768-net-ppp-publish-channel-lifecycle-events.patch
++++ b/target/linux/generic/hack-6.18/768-net-ppp-publish-channel-lifecycle-events.patch
+@@ -27,7 +27,7 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+ ---
+ --- a/drivers/net/ppp/ppp_generic.c
+ +++ b/drivers/net/ppp/ppp_generic.c
+-@@ -124,6 +124,7 @@ struct ppp {
++@@ -125,6 +125,7 @@ struct ppp {
+  	struct file	*owner;		/* file that owns this unit 48 */
+  	struct list_head channels;	/* list of attached channels 4c */
+  	int		n_channels;	/* how many channels are attached 54 */
+@@ -35,7 +35,7 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+  	spinlock_t	rlock;		/* lock for receive side 58 */
+  	spinlock_t	wlock;		/* lock for transmit side 5c */
+  	struct ppp_xmit_recursion __percpu *xmit_recursion; /* xmit recursion detect */
+-@@ -1255,6 +1256,7 @@ static int ppp_dev_configure(struct net
++@@ -1260,6 +1261,7 @@ static int ppp_dev_configure(struct net
+  	for (indx = 0; indx < NUM_NP; ++indx)
+  		ppp->npmode[indx] = NPMODE_PASS;
+  	INIT_LIST_HEAD(&ppp->channels);
+@@ -43,15 +43,15 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+  	spin_lock_init(&ppp->rlock);
+  	spin_lock_init(&ppp->wlock);
+  
+-@@ -3465,6 +3467,7 @@ static void ppp_destroy_interface(struct
++@@ -3583,6 +3585,7 @@ static void ppp_destroy_interface(struct
++ #endif /* CONFIG_PPP_FILTER */
+  
+- 	kfree_skb(ppp->xmit_pending);
+  	free_percpu(ppp->xmit_recursion);
+ +	mutex_destroy(&ppp->channel_event_mutex);
+  
+  	free_netdev(ppp->dev);
+  }
+-@@ -3515,6 +3518,7 @@ ppp_connect_channel(struct channel *pch,
++@@ -3633,6 +3636,7 @@ ppp_connect_channel(struct channel *pch,
+  {
+  	struct ppp *ppp;
+  	struct ppp_net *pn;
+@@ -59,7 +59,7 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+  	int ret = -ENXIO;
+  	int hdrlen;
+  
+-@@ -3524,12 +3528,15 @@ ppp_connect_channel(struct channel *pch,
++@@ -3642,12 +3646,15 @@ ppp_connect_channel(struct channel *pch,
+  	ppp = ppp_find_unit(pn, unit);
+  	if (!ppp)
+  		goto out;
+@@ -76,7 +76,7 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+  	ppp_lock(ppp);
+  	spin_lock_bh(&pch->downl);
+  	if (!pch->chan) {
+-@@ -3551,6 +3558,7 @@ ppp_connect_channel(struct channel *pch,
++@@ -3669,6 +3676,7 @@ ppp_connect_channel(struct channel *pch,
+  		ppp->dev->hard_header_len = hdrlen;
+  	list_add_tail_rcu(&pch->clist, &ppp->channels);
+  	++ppp->n_channels;
+@@ -84,7 +84,7 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+  	rcu_assign_pointer(pch->ppp, ppp);
+  	refcount_inc(&ppp->file.refcnt);
+  	ppp_unlock(ppp);
+-@@ -3558,6 +3566,11 @@ ppp_connect_channel(struct channel *pch,
++@@ -3676,6 +3684,11 @@ ppp_connect_channel(struct channel *pch,
+  
+   outl:
+  	spin_unlock(&pch->upl);
+@@ -96,7 +96,7 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+   out:
+  	mutex_unlock(&pn->all_ppp_mutex);
+  	return ret;
+-@@ -3570,18 +3583,26 @@ static int
++@@ -3688,18 +3701,26 @@ static int
+  ppp_disconnect_channel(struct channel *pch)
+  {
+  	struct ppp *ppp;
+@@ -145,7 +145,7 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+  struct ppp_channel_ops {
+  	/* Send a packet (or multilink fragment) on this channel.
+  	   Returns 1 if it was accepted, 0 if not. */
+-@@ -75,6 +82,13 @@ extern int ppp_unit_number(struct ppp_ch
++@@ -76,6 +83,13 @@ extern int ppp_unit_number(struct ppp_ch
+  /* Get the device name associated with a channel, or NULL if none */
+  extern char *ppp_dev_name(struct ppp_channel *);
+  
+diff --git a/target/linux/generic/pending-6.18/708-netfilter-flowtable-tear-down-direct-xmit-flows-when.patch b/target/linux/generic/pending-6.18/708-netfilter-flowtable-tear-down-direct-xmit-flows-when.patch
+--- a/target/linux/generic/pending-6.18/708-netfilter-flowtable-tear-down-direct-xmit-flows-when.patch
++++ b/target/linux/generic/pending-6.18/708-netfilter-flowtable-tear-down-direct-xmit-flows-when.patch
+@@ -76,7 +76,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  					in_vlan_ingress:2;
+  	u16				mtu;
+  	union {
+-@@ -216,6 +219,9 @@ struct nf_flow_route {
++@@ -215,6 +218,9 @@ struct nf_flow_route {
+  			u32			hw_ifindex;
+  			u8			h_source[ETH_ALEN];
+  			u8			h_dest[ETH_ALEN];
+@@ -158,7 +158,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+ +}
+ --- a/net/bridge/br_private.h
+ +++ b/net/bridge/br_private.h
+-@@ -1998,6 +1998,19 @@ struct nf_br_ops {
++@@ -1999,6 +1999,19 @@ struct nf_br_ops {
+  };
+  extern const struct nf_br_ops __rcu *nf_br_ops;
+  
+@@ -262,7 +262,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  		teardown = true;
+ --- a/net/netfilter/nf_flow_table_path.c
+ +++ b/net/netfilter/nf_flow_table_path.c
+-@@ -92,6 +92,9 @@ struct nft_forward_info {
++@@ -86,6 +86,9 @@ struct nft_forward_info {
+  	u8 ingress_vlans;
+  	u8 h_source[ETH_ALEN];
+  	u8 h_dest[ETH_ALEN];
+@@ -272,8 +272,8 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  	enum flow_offload_xmit_type xmit_type;
+  };
+  
+-@@ -100,7 +103,7 @@ static int nft_dev_path_info(const struc
+- 			     unsigned char *ha, struct nf_flowtable *flowtable)
++@@ -94,7 +97,7 @@ static void nft_dev_path_info(const stru
++ 			      unsigned char *ha, struct nf_flowtable *flowtable)
+  {
+  	const struct net_device_path *path;
+ -	int i;
+@@ -281,7 +281,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  
+  	memcpy(info->h_dest, ha, ETH_ALEN);
+  
+-@@ -133,6 +136,8 @@ static int nft_dev_path_info(const struc
++@@ -126,6 +129,8 @@ static void nft_dev_path_info(const stru
+  			info->encap[info->num_encaps].id = path->encap.id;
+  			info->encap[info->num_encaps].proto = path->encap.proto;
+  			info->num_encaps++;
+@@ -290,7 +290,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  			if (path->type == DEV_PATH_PPPOE)
+  				memcpy(info->h_dest, path->encap.h_dest, ETH_ALEN);
+  			break;
+-@@ -164,6 +169,14 @@ static int nft_dev_path_info(const struc
++@@ -156,6 +161,14 @@ static void nft_dev_path_info(const stru
+  			case DEV_PATH_BR_VLAN_KEEP:
+  				break;
+  			}
+@@ -305,7 +305,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+  			info->xmit_type = FLOW_OFFLOAD_XMIT_DIRECT;
+  			break;
+  		default:
+-@@ -231,6 +244,9 @@ static int nft_dev_forward_path(struct n
++@@ -224,6 +237,9 @@ static void nft_dev_forward_path(struct
+  	if (info.xmit_type == FLOW_OFFLOAD_XMIT_DIRECT) {
+  		memcpy(route->tuple[dir].out.h_source, info.h_source, ETH_ALEN);
+  		memcpy(route->tuple[dir].out.h_dest, info.h_dest, ETH_ALEN);
+diff --git a/target/linux/qualcommbe/patches-6.18/0342-net-qualcomm-Update-IPQ9574-PPE-driver.patch b/target/linux/qualcommbe/patches-6.18/0342-net-qualcomm-Update-IPQ9574-PPE-driver.patch
+--- a/target/linux/qualcommbe/patches-6.18/0342-net-qualcomm-Update-IPQ9574-PPE-driver.patch
++++ b/target/linux/qualcommbe/patches-6.18/0342-net-qualcomm-Update-IPQ9574-PPE-driver.patch
+@@ -61,7 +61,7 @@ Signed-off-by: Balsam CHIHI <balsam.chihi@moment.tech>
+    */
+  
+   /* Qualcomm Ethernet DMA driver setup, HW configuration, clocks and
+-@@ -121,7 +121,7 @@ static struct edma_hw_info ipq9574_hw_in
++@@ -121,8 +121,8 @@ static struct edma_hw_info ipq9574_hw_in
+  	.tx = &ipq9574_tx_ring_info,
+  	.txcmpl = &ipq9574_txcmpl_ring_info,
+  	.max_ports = 6,
+@@ -71,6 +71,7 @@ Signed-off-by: Balsam CHIHI <balsam.chihi@moment.tech>
+ +	.napi_budget_tx = EDMA_TX_NAPI_WORK_DEF,
+  };
+  
++ static int edma_clock_set_and_enable(struct device *dev,
+ @@ -156,13 +156,12 @@ static int edma_clock_set_and_enable(str
+  	}
+  
+diff --git a/target/linux/qualcommbe/patches-6.18/0500-03-net-ethernet-qualcomm-ppe-prepare-edma-for-bridge-offload.patch b/target/linux/qualcommbe/patches-6.18/0500-03-net-ethernet-qualcomm-ppe-prepare-edma-for-bridge-offload.patch
+--- a/target/linux/qualcommbe/patches-6.18/0500-03-net-ethernet-qualcomm-ppe-prepare-edma-for-bridge-offload.patch
++++ b/target/linux/qualcommbe/patches-6.18/0500-03-net-ethernet-qualcomm-ppe-prepare-edma-for-bridge-offload.patch
+@@ -88,7 +88,7 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+  #endif
+ --- a/drivers/net/ethernet/qualcomm/ppe/edma_rx.c
+ +++ b/drivers/net/ethernet/qualcomm/ppe/edma_rx.c
+-@@ -506,6 +506,8 @@ static int edma_rx_reap(struct edma_rxde
++@@ -504,6 +504,8 @@ static int edma_rx_reap(struct edma_rxde
+  
+  		/* Handle linear packets or initial segments first. */
+  		if (likely(!(rxdesc_ring->head))) {
+@@ -97,7 +97,7 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+  			ndev = edma_rx_get_src_dev(rxdesc_stats, rxdesc_pri, skb);
+  			if (unlikely(!ndev)) {
+  				dev_kfree_skb_any(skb);
+-@@ -516,6 +518,13 @@ static int edma_rx_reap(struct edma_rxde
++@@ -514,6 +516,13 @@ static int edma_rx_reap(struct edma_rxde
+  			skb->dev = ndev;
+  			skb->skb_iif = ndev->ifindex;
+  
+@@ -110,4 +110,4 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+ +
+  			/* Handle linear packets. */
+  			if (likely(!EDMA_RXDESC_MORE_BIT_GET(rxdesc_pri))) {
+- 				if (unlikely(!
++ 				next_skb =
+diff --git a/target/linux/qualcommbe/patches-6.18/0518-02-net-ethernet-qualcomm-ppe-deliver-virtual-port-flows-on-rx.patch b/target/linux/qualcommbe/patches-6.18/0518-02-net-ethernet-qualcomm-ppe-deliver-virtual-port-flows-on-rx.patch
+--- a/target/linux/qualcommbe/patches-6.18/0518-02-net-ethernet-qualcomm-ppe-deliver-virtual-port-flows-on-rx.patch
++++ b/target/linux/qualcommbe/patches-6.18/0518-02-net-ethernet-qualcomm-ppe-deliver-virtual-port-flows-on-rx.patch
+@@ -57,7 +57,7 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+  
+  static int edma_rx_alloc_buffer_list(struct edma_rxfill_ring *rxfill_ring, int alloc_count)
+  {
+-@@ -215,6 +222,16 @@ static void edma_rx_process_last_segment
++@@ -216,6 +223,16 @@ static void edma_rx_process_last_segment
+  	pr_debug("edma_context:%pK skb:%pK Jumbo pkt_length:%u\n",
+  		 edma_ctx, skb_head, skb_head->len);
+  
+@@ -74,8 +74,8 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+  	skb_head->protocol = eth_type_trans(skb_head, dev);
+  
+  	/* Send packet up the stack. */
+-@@ -314,6 +331,65 @@ static void edma_rx_handle_nr_frags(stru
+- 	edma_rx_process_last_segment(rxdesc_ring, rxdesc_pri);
++@@ -315,6 +332,65 @@ static void edma_rx_handle_nr_frags(stru
++ 	edma_rx_process_last_segment(rxdesc_ring, rxdesc_pri, skb);
+  }
+  
+ +/* A flow forwarded to a virtual port is delivered here to be sent out
+@@ -140,7 +140,7 @@ Signed-off-by: Kenneth Kasilag <kenneth@kasilag.me>
+  static bool edma_rx_handle_linear_packets(struct edma_rxdesc_ring *rxdesc_ring,
+  					  struct edma_rxdesc_pri *rxdesc_pri,
+  					  struct sk_buff *skb)
+-@@ -366,6 +442,12 @@ send_to_stack:
++@@ -369,6 +445,12 @@ send_to_stack:
+  	netdev_dbg(skb->dev, "edma_context:%pK, skb:%pK pkt_length:%u\n",
+  		   edma_ctx, skb, skb->len);
+  

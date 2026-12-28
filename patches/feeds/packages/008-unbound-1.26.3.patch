@@ -1,0 +1,49 @@
+Subject: unbound: update to 1.26.3
+
+1.26.3 instead of 1.26.1: the security releases 1.26.2 (CVE-2026-35501,
+CVE-2026-50106, CVE-2026-96405, CVE-2026-97206, CVE-2026-109125) and 1.26.3
+(eleven more, CVE-2026-129515 to CVE-2026-137154). With it the root key of
+2024, which signs the root zone since October 2026; the revoked key of 2010
+goes.
+
+From the OpenWrt packages feed (6fb711f, 7719f23, 37da950), taken as they are;
+the changes to the scripts for odhcpd that were made in between are left out.
+
+diff --git a/net/unbound/Makefile b/net/unbound/Makefile
+--- a/net/unbound/Makefile
++++ b/net/unbound/Makefile
+@@ -8,12 +8,12 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=unbound
+-PKG_VERSION:=1.26.1
++PKG_VERSION:=1.26.3
+ PKG_RELEASE:=1
+ 
+ PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
+ PKG_SOURCE_URL:=https://nlnetlabs.nl/downloads/unbound
+-PKG_HASH:=35a6dc0e425a9282c3426d9a3043144011bf0534aed4b73ab62c52aee0af1503
++PKG_HASH:=9a5d920d9bfbfda561a9e14fad286f3d76906d037c5a152c75c895539da5df04
+ 
+ PKG_MAINTAINER:=
+ PKG_LICENSE:=BSD-3-Clause
+diff --git a/net/unbound/files/root.key b/net/unbound/files/root.key
+--- a/net/unbound/files/root.key
++++ b/net/unbound/files/root.key
+@@ -1,3 +1,3 @@
+-. IN DS 19036 8 2 49AAC11D7B6F6446702E54A1607371607A1A41855200FD2CE1CDDE32F24E8FB5
+ . IN DS 20326 8 2 E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D
++. IN DS 38696 8 2 683D2D0ACB8C9B712A1948B27F741219298D0A450D612C483AF444A4C0FB2B16
+ 
+diff --git a/net/unbound/patches/010-configure-uname.patch b/net/unbound/patches/010-configure-uname.patch
+--- a/net/unbound/patches/010-configure-uname.patch
++++ b/net/unbound/patches/010-configure-uname.patch
+@@ -3,7 +3,7 @@
+ target. Use "uname" on host only if "UNAME" variable is empty.
+ --- a/configure.ac
+ +++ b/configure.ac
+-@@ -987,7 +987,7 @@ if test x_$ub_test_python != x_no; then
++@@ -989,7 +989,7 @@ if test x_$ub_test_python != x_no; then
+     fi
+  fi
+  

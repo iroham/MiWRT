@@ -1,0 +1,78 @@
+Subject: bind: update to 9.20.30
+
+9.20.30 instead of 9.20.29: CVE-2026-19630 (crafted messages use up the
+processor), CVE-2026-94300, CVE-2026-96888 and CVE-2026-97313 in the server.
+The feed offers the tools (dig, host) and the libraries.
+
+From the OpenWrt packages feed (770d405), taken as it is. Its 9.20.31 came
+after the package was split up anew and is not taken.
+
+diff --git a/net/bind/Makefile b/net/bind/Makefile
+--- a/net/bind/Makefile
++++ b/net/bind/Makefile
+@@ -9,7 +9,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=bind
+-PKG_VERSION:=9.20.29
++PKG_VERSION:=9.20.30
+ PKG_RELEASE:=1
+ USERID:=bind=57:bind=57
+ 
+@@ -22,7 +22,7 @@
+ PKG_SOURCE_URL:= \
+ 	https://www.mirrorservice.org/sites/ftp.isc.org/isc/bind9/$(PKG_VERSION) \
+ 	https://ftp.isc.org/isc/bind9/$(PKG_VERSION)
+-PKG_HASH:=587029508b3b1b43229fae416c97e5543aba45809cefaca98a5004a02a5736c1
++PKG_HASH:=9e1443a40a72a30272cbc3196d020a6b2e26937111c83e59e101e82e1e3b4fef
+ 
+ PKG_INSTALL:=1
+ PKG_BUILD_FLAGS:=no-mips16
+diff --git a/net/bind/patches/fix-usr-allow-rndc-addzone#1.patch b/net/bind/patches/fix-usr-allow-rndc-addzone#1.patch
+--- a/net/bind/patches/fix-usr-allow-rndc-addzone#1.patch
++++ b/net/bind/patches/fix-usr-allow-rndc-addzone#1.patch
+@@ -13,7 +13,7 @@
+ 
+ --- a/bin/named/server.c
+ +++ b/bin/named/server.c
+-@@ -13942,6 +13942,7 @@ do_addzone(named_server_t *server, ns_cf
++@@ -13965,6 +13965,7 @@ do_addzone(named_server_t *server, ns_cf
+  	   bool redirect, isc_buffer_t **text) {
+  	isc_result_t result, tresult;
+  	dns_zone_t *zone = NULL;
+@@ -21,7 +21,7 @@
+  	bool locked = false;
+  #ifndef HAVE_LMDB
+  	FILE *fp = NULL;
+-@@ -13960,7 +13961,13 @@ do_addzone(named_server_t *server, ns_cf
++@@ -13983,7 +13984,13 @@ do_addzone(named_server_t *server, ns_cf
+  	} else {
+  		result = dns_view_findzone(view, name, DNS_ZTFIND_EXACT, &zone);
+  		if (result == ISC_R_SUCCESS) {
+@@ -36,7 +36,7 @@
+  		}
+  	}
+  	if (result != ISC_R_NOTFOUND) {
+-@@ -13969,6 +13976,10 @@ do_addzone(named_server_t *server, ns_cf
++@@ -13992,6 +13999,10 @@ do_addzone(named_server_t *server, ns_cf
+  
+  	isc_loopmgr_pause(named_g_loopmgr);
+  
+@@ -47,7 +47,7 @@
+  #ifndef HAVE_LMDB
+  	/*
+  	 * Make sure we can open the configuration save file
+-@@ -14073,6 +14084,11 @@ do_addzone(named_server_t *server, ns_cf
++@@ -14096,6 +14107,11 @@ do_addzone(named_server_t *server, ns_cf
+  		/* Remove the zone from the zone table */
+  		dns_view_delzone(view, zone);
+  		goto cleanup;
+@@ -59,7 +59,7 @@
+  	}
+  
+  	/* Flag the zone as having been added at runtime */
+-@@ -14089,6 +14105,22 @@ do_addzone(named_server_t *server, ns_cf
++@@ -14112,6 +14128,22 @@ do_addzone(named_server_t *server, ns_cf
+  
+  cleanup:
+  

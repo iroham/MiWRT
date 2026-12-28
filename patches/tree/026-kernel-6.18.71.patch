@@ -1,9 +1,14 @@
-Linux 6.18.52 to 6.18.68
+Linux 6.18.52 to 6.18.71
 
 OpenWrt's kernel updates of its main branch, with the patches they carry along,
 the ARP proxy fix of the bridge that 6.18.57 makes necessary, the flowtable
 teardown fix and the WireGuard source address fix. The PPE and PCS drivers load
 in preinit, so that failsafe mode has Ethernet.
+
+OpenWrt's main branch is at 6.18.68. The step to 6.18.71 is made here: the
+hash is the one in kernel.org's sha256sums.asc, and the two patches whose
+surroundings moved (103 kbuild, 301-01 execmem) are written again for it. No
+patch of OpenWrt or of this tree is part of 6.18.69 to 6.18.71.
 
 diff --git a/package/kernel/linux/modules/crypto.mk b/package/kernel/linux/modules/crypto.mk
 --- a/package/kernel/linux/modules/crypto.mk
@@ -3146,16 +3151,18 @@ diff --git a/target/linux/generic/hack-6.18/301-01-mm-permit-to-declare-custom-e
  --- a/mm/execmem.c
  +++ b/mm/execmem.c
 -@@ -458,7 +458,7 @@ static bool execmem_cache_free(void *ptr
-+@@ -463,7 +463,7 @@ static bool execmem_cache_free(void *ptr
++@@ -489,7 +489,7 @@ static bool execmem_cache_free(void *ptr
   }
   #endif /* CONFIG_ARCH_HAS_EXECMEM_ROX */
   
-@@ -35,7 +35,7 @@ Co-authored-by: Shiji Yang <yangshiji66@outlook.com>
+@@ -34,8 +34,8 @@ Co-authored-by: Shiji Yang <yangshiji66@outlook.com>
+ +void *__weak arch_execmem_alloc(enum execmem_type type, size_t size)
   {
   	struct execmem_range *range = &execmem_info->ranges[type];
-  	bool use_cache = range->flags & EXECMEM_ROX_CACHE;
+- 	bool use_cache = range->flags & EXECMEM_ROX_CACHE;
 -@@ -491,7 +491,12 @@ void *execmem_alloc_rw(enum execmem_type
-+@@ -496,7 +496,12 @@ void *execmem_alloc_rw(enum execmem_type
++ 	bool use_rox_cache = range->flags & EXECMEM_ROX_CACHE;
++@@ -525,7 +525,12 @@ void *execmem_alloc_rw(enum execmem_type
   	return no_free_ptr(p);
   }
   
@@ -3164,7 +3171,7 @@ diff --git a/target/linux/generic/hack-6.18/301-01-mm-permit-to-declare-custom-e
   	/*
   	 * This memory may be RO, and freeing RO memory in an interrupt is not
 -@@ -508,6 +513,11 @@ bool execmem_is_rox(enum execmem_type ty
-+@@ -513,6 +518,11 @@ bool execmem_is_rox(enum execmem_type ty
++@@ -542,6 +547,11 @@ bool execmem_is_rox(enum execmem_type ty
   	return !!(execmem_info->ranges[type].flags & EXECMEM_ROX_CACHE);
   }
   
@@ -3694,8 +3701,8 @@ diff --git a/target/linux/generic/kernel-6.18 b/target/linux/generic/kernel-6.18
 @@ -1,2 +1,2 @@
 -LINUX_VERSION-6.18 = .52
 -LINUX_KERNEL_HASH-6.18.52 = 2b69564f7d4fea0c859b1959ba33709ee6e9139bd100e30a853b57159a8221b8
-+LINUX_VERSION-6.18 = .68
-+LINUX_KERNEL_HASH-6.18.68 = 9d7f704852de64d324b3583de3c639762895dfb4a00ef788a7109ac6591e340b
++LINUX_VERSION-6.18 = .71
++LINUX_KERNEL_HASH-6.18.71 = d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536
 diff --git a/target/linux/generic/pending-6.18/100-compiler.h-only-include-asm-rwonce.h-for-kernel-code.patch b/target/linux/generic/pending-6.18/100-compiler.h-only-include-asm-rwonce.h-for-kernel-code.patch
 --- a/target/linux/generic/pending-6.18/100-compiler.h-only-include-asm-rwonce.h-for-kernel-code.patch
 +++ b/target/linux/generic/pending-6.18/100-compiler.h-only-include-asm-rwonce.h-for-kernel-code.patch
@@ -3713,15 +3720,19 @@ diff --git a/target/linux/generic/pending-6.18/100-compiler.h-only-include-asm-r
 diff --git a/target/linux/generic/pending-6.18/103-kbuild-export-SUBARCH.patch b/target/linux/generic/pending-6.18/103-kbuild-export-SUBARCH.patch
 --- a/target/linux/generic/pending-6.18/103-kbuild-export-SUBARCH.patch
 +++ b/target/linux/generic/pending-6.18/103-kbuild-export-SUBARCH.patch
-@@ -10,7 +10,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
+@@ -10,9 +10,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  --- a/Makefile
  +++ b/Makefile
 -@@ -634,7 +634,7 @@ export RUSTC_BOOTSTRAP := 1
-+@@ -635,7 +635,7 @@ export RUSTC_BOOTSTRAP := 1
-  # Allows finding `.clippy.toml` in out-of-srctree builds.
-  export CLIPPY_CONF_DIR := $(srctree)
+- # Allows finding `.clippy.toml` in out-of-srctree builds.
+- export CLIPPY_CONF_DIR := $(srctree)
++@@ -638,7 +638,7 @@ export CLIPPY_CONF_DIR := $(srctree)
++ # Don't leave .pyc files in the source tree.
++ export PYTHONDONTWRITEBYTECODE := 1
   
+ -export ARCH SRCARCH CONFIG_SHELL BASH HOSTCC KBUILD_HOSTCFLAGS CROSS_COMPILE LD CC HOSTPKG_CONFIG
+ +export ARCH SRCARCH SUBARCH CONFIG_SHELL BASH HOSTCC KBUILD_HOSTCFLAGS CROSS_COMPILE LD CC HOSTPKG_CONFIG
 diff --git a/target/linux/generic/pending-6.18/150-bridge_allow_receiption_on_disabled_port.patch b/target/linux/generic/pending-6.18/150-bridge_allow_receiption_on_disabled_port.patch
 --- a/target/linux/generic/pending-6.18/150-bridge_allow_receiption_on_disabled_port.patch
 +++ b/target/linux/generic/pending-6.18/150-bridge_allow_receiption_on_disabled_port.patch
