@@ -82,7 +82,7 @@ cat > "$T/psin" <<'W'
    23 root      1 S    curl -s https://sub.example.net?t=SECRETshort
    24 root      1 S    curl -s -u admin:SECRETpw http://192.168.1.2:3000/control/status
    25 root      1 S    curl -s -uadmin:SECRETpw http://192.168.1.2:3000/
-   26 root      1 S    curl -sS -su admin:SECRETpw http://192.168.1.2:3000/x
+   26 root      1 S    curl -sS -4su admin:SECRETpw http://192.168.1.2:3000/x
    27 root      1 S    /usr/sbin/uhttpd -f -h /www -r router -x /cgi-bin -u /ubus -p 0.0.0.0:80
 W
 be7000_lines_without_secrets < "$T/psin" > "$T/ps"

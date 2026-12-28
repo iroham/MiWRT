@@ -49,7 +49,7 @@ be7000_lines_without_secrets() {
 		-e 's/((^|[[:space:]])--?[a-z0-9_-]*(pass|pwd|key|token|secret|auth|psk|cred|login|user)[a-z0-9_-]*[[:space:]]).*/\1 <removed>/I' \
 		-e 's#://[^/@[:space:]]+@#://<removed>@#g' \
 		-e 's#(://[^/?[:space:]]+)[/?][^[:space:]]+#\1/<removed>#g' \
-		-e 's/((^|[[:space:]])-[A-Za-z]*u[[:space:]]*)[^[:space:]]*:[^[:space:]]*/\1<removed>/g' \
+		-e 's/((^|[[:space:]])-[A-Za-z0-9#]*u[[:space:]]*)[^[:space:]]*:[^[:space:]]*/\1<removed>/g' \
 		-e 's/[A-Za-z0-9+=_-]{40,}/<removed>/g'
 }
 
