@@ -5,6 +5,25 @@
 local nixio = require "nixio"
 local A, B = arg[1] or "br-lan", arg[2] or "br-iot"
 local GROUP, PORT = "224.0.0.251", 5353
+-- Each direction repeats at most RATE packets a second, after a burst of up to BURST; the rest is
+-- dropped, so a flood on one network does not become a flood on the other network's radios. A device
+-- sends about five packets when it joins and then asks or answers a given thing at most once a second,
+-- so this is some twenty devices joining at the same moment and thirty talking all the time. What is
+-- dropped is asked for again by the devices themselves.
+local RATE, BURST = 30, 120
+
+local function budget()
+	local left, at = BURST, os.time()
+	return function()
+		local now = os.time()
+		-- a clock set back adds nothing, one set forward at most a full burst
+		if now > at then left = math.min(BURST, left + (now - at) * RATE) end
+		at = now
+		if left < 1 then return false end
+		left = left - 1
+		return true
+	end
+end
 
 local function ipv4(dev)
 	for _, a in ipairs(nixio.getifaddrs()) do
@@ -28,7 +47,7 @@ local function open(dev)
 end
 
 local a, b = open(A), open(B)
-local fds = { { fd = a, events = nixio.poll_flags("in"), other = b }, { fd = b, events = nixio.poll_flags("in"), other = a } }
+local fds = { { fd = a, events = nixio.poll_flags("in"), other = b, allow = budget() }, { fd = b, events = nixio.poll_flags("in"), other = a, allow = budget() } }
 local IN = nixio.poll_flags("in")
 
 while true do
@@ -38,7 +57,7 @@ while true do
 			if f.revents and nixio.bit.band(f.revents, IN) ~= 0 then
 				local data, ip = f.fd:recvfrom(9000)
 				-- never repeat what the router itself sent (that is how a loop would start)
-				if data and #data > 0 and ip and not own[ip] then f.other:sendto(data, GROUP, PORT) end
+				if data and #data > 0 and ip and not own[ip] and f.allow() then f.other:sendto(data, GROUP, PORT) end
 			end
 		end
 	end

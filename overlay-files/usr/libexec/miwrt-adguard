@@ -186,10 +186,7 @@ function short_query_log(cfg) {
 	hub.ag_call(cfg, '/control/querylog_config', { enabled: true, interval: 1, anonymize_client_ip: false });
 	if (now() == day) return true;
 	// newer AdGuard Home: the same setting by its current name
-	let f = RUN + '/adguard-req.json';
-	writefile(f, sprintf('%J', { enabled: true, interval: day, anonymize_client_ip: false, ignored: [] }));
-	sh(`uclient-fetch -q -T 8 -O /dev/null --header='Authorization: Basic ${b64enc(cfg.username + ':' + cfg.password)}' --header='Content-Type: application/json' --method=PUT --body-file=${f} '${WEB}/control/querylog/config/update' 2>/dev/null`);
-	unlink(f);
+	hub.ag_call(cfg, '/control/querylog/config/update', { enabled: true, interval: day, anonymize_client_ip: false, ignored: [] }, 'PUT');
 	return now() == day;
 }
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env ucode
-// MiWRT app API. Everything except /health, pairing and the laptop power setup needs "Authorization: Bearer <access key>".
+// MiWRT app API. Everything except /health, pairing and the laptop power setup needs "Authorization: Bearer <access key>"
+// and https.
 // The web server starts /www/cgi-bin/miwrt, which runs this file, or the copy miwrt-hubd compiled from it.
 'use strict';
 
@@ -61,6 +62,11 @@ function main() {
 	}
 	if (path == '/power/register' && method == 'POST') done(power.register(body(), ip));
 
+	// From here on every request carries an access key, some a password as well: only on the encrypted
+	// port. The refusal cannot take back what was already sent, but a client that got this wrong finds out.
+	if (getenv('HTTPS') != 'on')
+		reply(400, { error: 'The MiWRT API needs https.' });
+
 	let auth = getenv('HTTP_AUTHORIZATION') ?? '';
 	if (substr(auth, 0, 7) != 'Bearer ' || !hub.token_ok(substr(auth, 7)))
 		reply(401, { error: 'unauthorized' });
@@ -111,7 +117,7 @@ function main() {
 		// The backup holds the Wi-Fi passwords and the router's own keys, so an access key alone does not
 		// get it: the administrator password is asked for again.
 		if (path == '/v1/router/backup') {
-			let bad = hub.check_password(body().password, ip);
+			let bad = hub.check_password(body().password, ip, substr(auth, 7));
 			if (bad) reply(bad.code, { error: bad.error });
 			let data = hub.run('sysupgrade -b - 2>/dev/null');
 			if (length(data) < 100) reply(500, { error: 'The router could not make a backup.' });

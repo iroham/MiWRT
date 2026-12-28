@@ -5,6 +5,25 @@
 local nixio = require "nixio"
 local FROM, TO = arg[1] or "br-iot", arg[2] or "br-lan"
 local PORTS = { 6666, 6667 }
+-- At most RATE packets a second are repeated, after a burst of up to BURST; the rest is dropped, so a
+-- flood on the IoT network does not become a flood on the main network's radios. Such a device announces
+-- itself about once in five seconds, so this is a hundred of them. They keep announcing, so a dropped
+-- packet only delays the app by a few seconds.
+local RATE, BURST = 20, 60
+
+local function budget()
+	local left, at = BURST, os.time()
+	return function()
+		local now = os.time()
+		-- a clock set back adds nothing, one set forward at most a full burst
+		if now > at then left = math.min(BURST, left + (now - at) * RATE) end
+		at = now
+		if left < 1 then return false end
+		left = left - 1
+		return true
+	end
+end
+local allow = budget()
 
 local out = nixio.socket("inet", "dgram")
 out:setsockopt("socket", "broadcast", 1)
@@ -26,7 +45,7 @@ while true do
 		for _, f in ipairs(fds) do
 			if f.revents and nixio.bit.band(f.revents, nixio.poll_flags("in")) ~= 0 then
 				local data = f.fd:recvfrom(2048)
-				if data and #data > 0 then out:sendto(data, "255.255.255.255", f.port) end
+				if data and #data > 0 and allow() then out:sendto(data, "255.255.255.255", f.port) end
 			end
 		end
 	end

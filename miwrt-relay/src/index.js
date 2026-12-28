@@ -9,7 +9,11 @@
 // What the relay keeps (KV namespace BINDINGS): for each phone, a fingerprint (SHA-256) of its notification
 // address next to a fingerprint of a random value that the phone made and gave to its router. Notifications
 // for that phone are then only accepted with that value, so knowing a phone's address is not enough to send
-// to it. A record goes away 60 days after it was last used. Neither fingerprint can be turned back.
+// to it. A record is made when Apple has accepted a notification for the phone, and goes away 60 days after
+// it was last used. Neither fingerprint can be turned back.
+//
+// Without the namespace the relay still delivers, but it cannot tell one sender from another: whoever knows
+// a phone's address can send to it, and addresses Apple never issued are limited only like any other.
 //
 // Secrets (wrangler secret put): APNS_KEY (contents of AuthKey_XXXXXXXXXX.p8), APNS_KEY_ID, APNS_TEAM_ID.
 // Optional variable: BUNDLE_ID (default cloud.iroham.miwrt).
@@ -55,21 +59,25 @@ function senderKey(ip) {
 const sha256hex = async (text) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 // Does this message come from the router the phone registered with? A phone whose app is too old to have
-// made the value has no record and is served as before; the first message that carries one makes the record.
+// made the value has no record and is served as before. Nothing is written here: an address is only worth
+// a record once Apple has accepted it (see remember()).
 async function bound(env, m) {
-  if (!env.BINDINGS) return true;
+  if (!env.BINDINGS) return { ok: true };
   const day = String(Math.floor(Date.now() / 86400000));
   const phone = await sha256hex('phone|' + m.token);
   const mine = typeof m.auth === 'string' && /^[0-9a-f]{64}$/.test(m.auth) ? await sha256hex('sender|' + m.auth) : null;
   const kept = await env.BINDINGS.get(phone);
-  if (!kept) {
-    if (mine) await env.BINDINGS.put(phone, mine + ':' + day, { expirationTtl: 5184000 });
-    return true;
-  }
+  if (!kept) return { ok: true, unseen: true, phone, write: mine ? mine + ':' + day : null };
   const [who, when] = kept.split(':');
-  if (who !== mine) return false;
-  if (when !== day) await env.BINDINGS.put(phone, mine + ':' + day, { expirationTtl: 5184000 });   // at most one write a day
-  return true;
+  if (who !== mine) return { ok: false };
+  return { ok: true, phone, write: when !== day ? mine + ':' + day : null };   // at most one write a day
+}
+
+// Makes or refreshes the phone's record after a delivery. The notification is out by now: a write that
+// fails (the namespace's daily allowance is used up, say) costs nothing but the record.
+async function remember(env, b) {
+  if (!b.write) return;
+  try { await env.BINDINGS.put(b.phone, b.write, { expirationTtl: 5184000 }); } catch (e) {}
 }
 
 async function deliver(env, m, meta) {
@@ -96,7 +104,7 @@ async function deliver(env, m, meta) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'miwrt-relay', version: 3, ready: ready(env) });
+    if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'miwrt-relay', version: 4, ready: ready(env) });
     if (request.method !== 'POST' || url.pathname !== '/v1/push') return json(404, { error: 'not found' });
 
     const sender = senderKey(request.headers.get('cf-connecting-ip') || 'unknown');
@@ -122,11 +130,15 @@ export default {
         break;
       }
       counted++;
-      try { if (!(await bound(env, m))) { blocked++; continue; } } catch (e) { broken = true; continue; }
+      let who;
+      try { who = await bound(env, m); } catch (e) { broken = true; continue; }
+      if (!who.ok) { blocked++; continue; }
+      // an address with no record may be an invented one: only a few of those a minute go on to Apple
+      if (who.unseen && await limited(env.PER_SENDER_NEW, sender)) continue;
       if (await limited(env.PER_PHONE, m.token)) continue;
       try {
         const status = await deliver(env, m, { kind: b.kind, severity: b.severity, id: b.id });
-        if (status === 200) delivered++;
+        if (status === 200) { delivered++; await remember(env, who); }
         if (status === 410) gone.push(m.token);
         if (status === 403) refused = true;   // Apple did not accept the relay's own key
       } catch (e) { broken = true; /* one failed phone must not stop the others */ }

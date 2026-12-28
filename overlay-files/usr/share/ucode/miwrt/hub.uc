@@ -328,24 +328,77 @@ function collect(conn) {
 
 // ---------- talking to a linked ad blocker (used by the device list and the protection screens) ----------
 
-export function ag_call(cfg, path, payload) {
+/* The key of the certificate an https address shows, in the form curl compares it with, or null. */
+function tls_key_of(url) {
+	let m = match(url, /^https:\/\/([A-Za-z0-9.-]+)(:([0-9]{1,5}))?$/s);
+	if (!m) return null;
+	let out = trim(run(`timeout 8 openssl s_client -connect ${m[1]}:${m[3] ?? '443'} </dev/null 2>/dev/null | openssl x509 -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | openssl dgst -sha256 -binary | openssl base64`));
+	// 47DE… is what the pipe gives when no certificate came
+	return match(out, /^[A-Za-z0-9+\/]{43}=$/s) && out != '47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=' ? 'sha256//' + out : null;
+}
+
+/* A link saved without the outcome of the certificate check (made before the router kept it, or by the
+   setup assistant) gets it at the first contact. */
+function ag_remember_tls(cfg) {
+	locked(() => {
+		let kept = load(ETC + '/adblock.json', null);
+		if (type(kept) == 'object' && kept.url == cfg.url && kept.tls == null) {
+			kept.tls = cfg.tls;
+			save_private(ETC + '/adblock.json', kept);
+		}
+	});
+}
+
+/* One request to the ad blocker's own API. An https address must show who it is before it gets the login:
+   with a certificate the router's list of authorities accepts (cfg.tls 'ca'), or, for a certificate of
+   its own making, with the key it showed at the first contact (cfg.tls 'sha256//…'); cfg.tls is set here
+   at that first contact. An http address gets the login unprotected, as the user chose. */
+export function ag_call(cfg, path, payload, method) {
 	if (!cfg || !match(cfg.url ?? '', /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/s)) return { code: 0, error: 'No ad blocker is linked.' };
 	let id = hexenc(open('/dev/urandom', 'r').read(6));
-	let errf = `${RUN}/ag-${id}.err`, bodyf = null;
-	let cmd = `uclient-fetch -T 8 -O - --no-check-certificate --header='Authorization: Basic ${b64enc(cfg.username + ':' + cfg.password)}'`;
+	let headf = `${RUN}/ag-${id}.hdr`, bodyf = null;
+	// the login goes to curl in a file only root can read: a command line is open to every process
+	mkdir(RUN);
+	let hf = open(headf, 'w', 0600);
+	if (!hf) return { code: 0, error: 'The router could not prepare the request to the ad blocker.' };
+	hf.write(`Authorization: Basic ${b64enc(cfg.username + ':' + cfg.password)}\n`);
+	hf.close();
+	// an ad blocker that sends http callers on to its https port is followed there, as before
+	let cmd = `curl -g -sS --connect-timeout 8 -m 20 -L --location-trusted --max-redirs 5 --post301 --post302 -H @${headf}`;
 	if (payload != null) {
 		bodyf = `${RUN}/ag-${id}.json`;
 		writefile(bodyf, sprintf('%J', payload));
-		cmd += ` --header='Content-Type: application/json' --post-file=${bodyf}`;
+		cmd += ` -H 'Content-Type: application/json' --data-binary @${bodyf}`;
 	}
-	let out = run(`${cmd} '${cfg.url}${path}' 2>${errf}`);
-	let err = readfile(errf) ?? '';
-	unlink(errf);
+	if (method == 'PUT') cmd += ' -X PUT';
+	let secure = substr(cfg.url, 0, 6) == 'https:';
+	let ask = (tls) => {
+		let how = '-k --proto-redir =http,https';
+		if (secure) how = (tls == 'ca' ? '' : `-k --pinnedpubkey '${tls}' `) + '--proto-redir =https';
+		let out = run(`${cmd} ${how} -w '\\n%{http_code} %{exitcode}' '${cfg.url}${path}' 2>/dev/null`);
+		let m = match(out, /\n([0-9]{3}) ([0-9]+)$/s);
+		return m ? { http: +m[1], exit: +m[2], text: substr(out, 0, length(out) - length(m[0])) } : { http: 0, exit: -1, text: '' };
+	};
+	let r;
+	if (!secure) r = ask(null);
+	else if (cfg.tls == null) {
+		r = ask('ca');
+		let seen = r.http ? 'ca' : (r.exit == 60 ? tls_key_of(cfg.url) : null);
+		if (seen) {
+			if (seen != 'ca') r = ask(seen);
+			cfg.tls = seen;
+			ag_remember_tls(cfg);
+		}
+	}
+	else if (cfg.tls == 'ca' || match(cfg.tls, /^sha256\/\/[A-Za-z0-9+\/]{43}=$/s)) r = ask(cfg.tls);
+	else r = { http: 0, exit: 90, text: '' };
+	unlink(headf);
 	if (bodyf) unlink(bodyf);
-	let m = match(err, /HTTP error ([0-9]{3})/);
-	if (m) return { code: +m[1], error: (m[1] == '401' || m[1] == '403') ? 'The ad blocker rejected the user name or password.' : `The ad blocker answered with error ${m[1]}.` };
-	if (!match(err, /Download completed/)) return { code: 0, error: 'Cannot reach the ad blocker at that address.' };
-	let data = null;
+	if (r.exit == 90) return { code: 0, error: 'The ad blocker shows another certificate than the one it was linked with. If you changed it yourself, link the ad blocker again.' };
+	if (r.exit == 60) return { code: 0, error: 'The router does not accept the ad blocker\'s certificate. Check it, or link the ad blocker again.' };
+	if (!r.http) return { code: 0, error: 'Cannot reach the ad blocker at that address.' };
+	if (r.http < 200 || r.http > 299) return { code: r.http, error: (r.http == 401 || r.http == 403) ? 'The ad blocker rejected the user name or password.' : `The ad blocker answered with error ${r.http}.` };
+	let out = r.text, data = null;
 	if (match(out, /^\s*[\[{]/)) { try { data = json(out); } catch (e) {} }
 	return { code: 200, data, text: out };
 };
@@ -1511,18 +1564,50 @@ export function revoke_phone(id) {
 };
 
 /* Pairing proves you know the router's administrator password, the same one LuCI asks for. */
-/* Wrong passwords are counted per address (5 in 10 minutes) and overall (40). Callers hold the lock, so
-   requests sent side by side cannot each slip under the limit, and one device cannot lock everyone else out. */
-function fails_now(ip) {
+
+/* Who is asking, for the limits below. A device on the home network is known by its hardware address: it
+   has as many IPv6 addresses as it likes, and all of them lead to the same entry in the router's table
+   of neighbours. A caller that is not a direct neighbour (it comes through a tunnel, say) is known by
+   its address, an IPv6 one cut down to its network. */
+function caller_key(ip) {
+	let a = replace(replace(lc(ip ?? ''), /%.*$/s, ''), /^::ffff:([0-9.]+)$/s, '$1');
+	if (!match(a, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/s) && !match(a, /^[0-9a-f]*:[0-9a-f:]*:[0-9a-f.]*$/s)) return 'unknown';
+	if (length(a) > 45) return 'unknown';
+	let m = match(run(`ip neigh show ${a} 2>/dev/null`), /(^|\n)[0-9a-f.:]+ dev \S+ lladdr ([0-9a-f]{2}(:[0-9a-f]{2}){5}) /);
+	if (m) return m[2];
+	if (index(a, ':') < 0) return a;
+	let part = split(a, '::'), head = length(part[0]) ? split(part[0], ':') : [], tail = length(part[1] ?? '') ? split(part[1], ':') : [];
+	if (length(part) > 1) while (length(head) + length(tail) < 8) push(head, '0');
+	return join(':', map(slice(head, 0, 4), x => replace(x, /^0+([0-9a-f])/, '$1'))) + '::/64';
+}
+
+/* A hardware address can be changed as easily as an IPv6 address, so some callers count for more than
+   others: a phone that is paired already, and a device the router has had on its list for a day. Those
+   cannot be made up on the spot. */
+function caller_known(who) {
+	if (substr(who, 0, 6) == 'phone:') return true;
+	let d = is_mac(who) ? load(DEVICES, {})[who] : null;
+	return d?.first_seen != null && time() - d.first_seen > 86400;
+}
+
+/* Wrong passwords of the last 10 minutes are counted per caller (5 and that caller waits) and overall.
+   From 40 overall, only known callers are still heard, each for 2 wrong tries: something that keeps
+   guessing under ever new addresses stops there, and it does not lock out the household's own devices.
+   What can be guessed in 10 minutes is so held to 40 plus a few tries per known device. Callers hold
+   the lock, so requests sent side by side cannot each slip under a limit. */
+const FAILS_EACH = 5, FAILS_ALL = 40, FAILS_KNOWN = 2;
+
+function fails_now(ip, phone) {
 	let rec = load(RUN + '/pairfail.json', {}), now = time();
 	if (type(rec) != 'object') rec = {};
 	let all = filter(type(rec.all) == 'array' ? rec.all : [], t => now - t < 600), per = {};
-	for (let k, v in (type(rec.ip) == 'object' ? rec.ip : {})) {
+	for (let k, v in (type(rec.who) == 'object' ? rec.who : {})) {
 		let f = filter(type(v) == 'array' ? v : [], t => now - t < 600);
 		if (length(f)) per[k] = f;
 	}
-	let who = match(ip ?? '', /^[0-9A-Fa-f.:]{2,45}$/s) ? ip : 'unknown';
-	return { all, per, who, now, blocked: length(per[who] ?? []) >= 5 || length(all) >= 40 };
+	let who = phone ? 'phone:' + substr(digest.sha256(phone), 0, 12) : caller_key(ip), mine = length(per[who] ?? []);
+	let blocked = mine >= FAILS_EACH || (length(all) >= FAILS_ALL && (mine >= FAILS_KNOWN || !caller_known(who)));
+	return { all, per, who, now, blocked };
 }
 
 function fails_add(f) {
@@ -1530,21 +1615,25 @@ function fails_add(f) {
 	push(mine, f.now);
 	f.per[f.who] = mine;
 	push(f.all, f.now);
-	save(RUN + '/pairfail.json', { all: f.all, ip: f.per });
+	save(RUN + '/pairfail.json', { all: f.all, who: f.per });
+	// told once when the overall limit is reached, and again only if it still goes on an hour later
+	if (length(f.all) == FAILS_ALL)
+		add_alert('router', 'Many wrong passwords for the router', `${FAILS_ALL} wrong administrator passwords in ten minutes${substr(f.who, 0, 6) == 'phone:' ? '' : `, the last one from ${f.who}`}. If that was not you, something on your network is guessing. Until it stops, only devices the router has known for a day can pair.`, 'warning', 'password-guessing', 3600);
 }
 
 const TOO_MANY = { code: 429, error: 'Too many wrong passwords. Try again in 10 minutes.' };
 const WRONG = { code: 403, error: 'That is not the router\'s administrator password.' };
 
-/* Is this the router's administrator password? Returns null when it is, else { code, error }. */
-export function check_password(password, ip) {
-	if (locked(() => fails_now(ip).blocked)) return TOO_MANY;
+/* Is this the router's administrator password? Returns null when it is, else { code, error }. With the
+   access key of the phone that asks, the tries are counted for that phone, wherever it is. */
+export function check_password(password, ip, phone) {
+	if (locked(() => fails_now(ip, phone).blocked)) return TOO_MANY;
 	// the login asks rpcd: outside the lock (see locked())
 	let conn = connect();
 	let ses = (type(password) == 'string' && length(password)) ? conn.call('session', 'login', { username: 'root', password, timeout: 5 }) : null;
 	if (!ses?.ubus_rpc_session) {
 		return locked(() => {
-			let f = fails_now(ip);
+			let f = fails_now(ip, phone);
 			fails_add(f);
 			return f.blocked ? TOO_MANY : WRONG;
 		});
@@ -1589,17 +1678,34 @@ function own_fingerprint() {
 	return match(out, /^[0-9a-f]{64}$/s) && out != 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' ? out : null;
 }
 
+/* A started pairing waits two minutes for its second step. Each caller holds at most 3 and all together
+   20; a new one beyond that takes the place of an old one (the caller's own oldest, else the oldest of
+   whoever holds most), so nobody can fill the list and keep the others out. */
+const PAIRINGS_EACH = 3, PAIRINGS_ALL = 20;
+
 export function pair_start(ip) {
 	return locked(() => {
-		if (fails_now(ip).blocked) return TOO_MANY;
+		let f = fails_now(ip);
+		if (f.blocked) return TOO_MANY;
 		let h = admin_hash();
 		if (!h) return { code: 409, error: 'This router has no administrator password that the app can check. Set one on the router\'s web page (System, Administration), then pair.' };
-		let all = load(PAIRING, {}), now = time();
+		let all = load(PAIRING, {}), now = time(), held = {};
 		if (type(all) != 'object') all = {};
-		for (let k in keys(all)) if ((all[k].exp ?? 0) < now) delete all[k];
-		if (length(all) >= 20) return { code: 429, error: 'Too many pairing attempts at once. Try again in a minute.' };
+		for (let k in keys(all)) if (type(all[k]) != 'object' || (all[k].exp ?? 0) < now) delete all[k];
+		let oldest_of = (who) => {
+			let hit = null;
+			for (let k, v in all) if ((who == null || (v.who ?? 'unknown') == who) && (hit == null || v.exp < all[hit].exp)) hit = k;
+			return hit;
+		};
+		for (let k, v in all) held[v.who ?? 'unknown'] = (held[v.who ?? 'unknown'] ?? 0) + 1;
+		if ((held[f.who] ?? 0) >= PAIRINGS_EACH) delete all[oldest_of(f.who)];
+		else if (length(all) >= PAIRINGS_ALL) {
+			let most = null;
+			for (let who, n in held) if (most == null || n > held[most]) most = who;
+			delete all[oldest_of(held[most] > 1 ? most : null)];
+		}
 		let sid = hexenc(random_bytes(12)), nonce = hexenc(random_bytes(32));
-		all[sid] = { nonce, exp: now + 120 };
+		all[sid] = { nonce, exp: now + 120, who: f.who };
 		save_private(PAIRING, all);
 		return { code: 200, sid, nonce, spec: substr(h, 0, rindex(h, '$') + 1) };
 	});
