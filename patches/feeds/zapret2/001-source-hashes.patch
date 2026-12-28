@@ -1,0 +1,56 @@
+Subject: zapret2: hashes for the LuaJIT source and the UPX program
+
+The recipe downloads two more files besides its own pinned source and
+checked neither (HASH:=skip): the LuaJIT source as GitHub's archive of a
+tag, which is compiled and whose build tools run on the build machine, and
+a ready-made UPX program from a GitHub release, which is run there to pack
+nfqws2. A tag or a release file can be replaced by whoever owns the
+project. Both now carry the SHA-256 of the file as GitHub serves it, beside
+the version it belongs to.
+
+Only the versions this build uses have a hash; the riscv64 ones have none
+and stop the build, which is not built here.
+
+To move to another version: change the version, download the file from the
+URL the recipe builds, compare it with a second source and put its
+sha256sum beside the version.
+
+--- a/zapret2/Makefile
++++ b/zapret2/Makefile
+@@ -39,6 +39,7 @@
+ 	else
+ 		LUAJIT_URL:=https://github.com/openresty/luajit2/archive/refs/tags
+ 		LUAJIT_RELEASE:=2.1-20250826
++		LUAJIT_HASH:=5a49743ad6ce4b7f19aac71b55a08052c1feb62750f051982082c12bf62f39c0
+ 		LUAJIT_URL_FILE:=v$(LUAJIT_RELEASE).tar.gz
+ 	endif
+ 	LUAJIT_TGZ:=$(PKG_NAME)-luajit-$(LUAJIT_RELEASE).tar.gz
+@@ -54,8 +55,10 @@
+ endif
+ 
+ UPX_VER:=4.2.4
++UPX_HASH:=75cab4e57ab72fb4585ee45ff36388d280c7afd72aa03e8d4b9c3cbddb474193
+ ifneq ($(filter riscv64,$(ARCH)),)
+   UPX_VER:=5.1.0
++  UPX_HASH:=
+ endif
+ UPX_URL:=https://github.com/upx/upx/releases/download/v$(UPX_VER)
+ UPX_URL_FILE:=upx-$(UPX_VER)-amd64_linux.tar.xz
+@@ -91,7 +94,7 @@
+ 	FILE:=$(LUAJIT_TGZ)
+ 	URL:=$(LUAJIT_URL)
+ 	URL_FILE:=$(LUAJIT_URL_FILE)
+-	HASH:=skip
++	HASH:=$(LUAJIT_HASH)
+ endef
+ $(eval $(call Download,$(PKG_NAME)-luajit))
+ endif
+@@ -100,7 +103,7 @@
+ 	FILE:=$(UPX_TAR)
+ 	URL:=$(UPX_URL)
+ 	URL_FILE:=$(UPX_URL_FILE)
+-	HASH:=skip
++	HASH:=$(UPX_HASH)
+ endef
+ $(eval $(call Download,$(PKG_NAME)-upx))
+ 

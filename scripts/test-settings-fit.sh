@@ -1,6 +1,7 @@
 #!/bin/sh
 # Tests for the check in miwrt-update that the settings fit beside the new
-# system. The flash layout, sysupgrade and the image are stand-ins.
+# system. The flash layout, sysupgrade, the image and the key its checksum
+# list is signed with are stand-ins.
 #
 #   sh scripts/test-settings-fit.sh
 set -eu
@@ -28,6 +29,12 @@ image() { # $1 kernel KB $2 root KB
 	head -c $(($2 * 1024)) /dev/zero > "$TMP/img/sysupgrade-x/root"
 	(cd "$TMP/img" && tar cf "$TMP/be7000-update/sysupgrade.bin" sysupgrade-x)
 	sha256sum "$TMP/be7000-update/sysupgrade.bin" | awk '{print $1}' > "$TMP/be7000-update/verified"
+	# the install checks the image against its signed list once more
+	{
+		echo "$(cat "$TMP/be7000-update/verified")  x-squashfs-sysupgrade.bin"
+		printf '# tag 9.9.9\n# version 9.9.9\n# device x\n'
+	} > "$TMP/be7000-update/sha256sums.txt"
+	openssl dgst -sha256 -sign "$TMP/key.pem" -out "$TMP/be7000-update/sha256sums.txt.sig" "$TMP/be7000-update/sha256sums.txt"
 }
 cat > "$B/sysupgrade" <<'EOF'
 #!/bin/sh
@@ -41,17 +48,19 @@ printf '#!/bin/sh\nfield=$(echo "$4" | sed "s/@.//")\n[ "$field" = available ] &
 printf '#!/bin/sh\nexit 1\n' > "$B/uci"
 chmod 755 "$B"/*
 head -c 3000000 /dev/zero > "$TMP/big file"; echo x > "$TMP/small"
-mkdir -p "$TMP/be7000-update"; echo '{}' > "$TMP/be7000-update.json"
-sed -e "s#/tmp/#$TMP/#g" -e "s#/sys/class/ubi#$TMP/ubi#" -e "s#/etc/miwrt-release#$TMP/release#" \
+mkdir -p "$TMP/be7000-update" "$TMP/keys"; echo '{}' > "$TMP/be7000-update/state.json"
+openssl ecparam -name prime256v1 -genkey -noout -out "$TMP/key.pem" 2>/dev/null
+openssl ec -in "$TMP/key.pem" -pubout -out "$TMP/keys/public-key.pem" 2>/dev/null
+sed -e "s#/tmp/#$TMP/#g" -e "s#/sys/class/ubi#$TMP/ubi#" -e "s#/etc/miwrt-release#$TMP/release#" -e "s#/etc/apk/keys#$TMP/keys#g" \
 	"$ROOT/awg-feed/luci-app-be7000-update/root/usr/sbin/miwrt-update" > "$TMP/miwrt-update"
-echo VERSION=1.0.0 > "$TMP/release"
-apply() { rm -f "$TMP/flashed" "$TMP/be7000-update.log"; rc=0; sh "$TMP/miwrt-update" apply --yes "$@" > "$TMP/out" 2>&1 || rc=$?; }
+printf 'VERSION=1.0.0\nDEVICE=x\n' > "$TMP/release"
+apply() { rm -f "$TMP/flashed" "$TMP/be7000-update/update.log"; rc=0; sh "$TMP/miwrt-update" apply --yes "$@" > "$TMP/out" 2>&1 || rc=$?; }
 flashed() { [ -s "$TMP/flashed" ] || fail "$1: not installed: $(cat "$TMP/out")"; }
 
 # the usual case: 115 KB of settings
 layout be7000; image 5900 24500; echo 115 > "$TMP/archive"
 apply; flashed "usual settings"
-grep -q "tight fit" "$TMP/out" "$TMP/be7000-update.log" && fail "a warning for 115 KB of settings"
+grep -q "tight fit" "$TMP/out" "$TMP/be7000-update/update.log" && fail "a warning for 115 KB of settings"
 
 # 48 blocks less overhead are 3.5 MB: 2 MB is tight, 5 MB does not fit
 echo 2000 > "$TMP/archive"; apply; flashed "tight"

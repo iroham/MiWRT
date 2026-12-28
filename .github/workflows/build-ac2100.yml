@@ -15,9 +15,10 @@ name: ac2100 image
 #
 # Every run builds, verifies and keeps the image as a workflow artifact. A
 # push of a v* tag, the same tag build.yml releases the BE7000 image for, also
-# signs the checksum list with the MiWRT key, puts the files into that tag's
-# GitHub release next to the BE7000 ones and mirrors the image on GitHub
-# Pages for miwrt-update. Both routers carry one version number.
+# signs the checksum list with the MiWRT key (only then: the image of any
+# other run is a test build and carries no signature), puts the files into
+# that tag's GitHub release next to the BE7000 ones and mirrors the image on
+# GitHub Pages for miwrt-update. Both routers carry one version number.
 
 on:
   workflow_dispatch:
@@ -70,8 +71,16 @@ jobs:
     # write access to contents with the job token
     permissions:
       contents: write
+    env:
+      # the branch or tag name reaches the scripts as a value, never as a
+      # part of their text
+      REF_NAME: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # the job's token is not left in .git/config for everything the
+          # build runs to read: the steps that publish hand it over themselves
+          persist-credentials: false
 
       - name: Install build dependencies
         run: |
@@ -117,7 +126,7 @@ jobs:
       - name: Wi-Fi driver from an earlier run
         id: wifi-cache
         if: env.RELEASE_TAG == ''
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: wifi-driver/lib
           key: ac2100-wifi-driver-${{ env.OPENWRT }}-${{ hashFiles('scripts/ac2100/build-wifi-driver.sh', 'scripts/ac2100/mt76-patches/*.patch') }}
@@ -128,7 +137,7 @@ jobs:
       - name: Feed packages from an earlier run
         id: feed-cache
         if: env.RELEASE_TAG == '' && !inputs.publish_feed
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ac2100-feed
           key: ac2100-feed-${{ env.OPENWRT }}-${{ hashFiles('scripts/ac2100/build-feed.sh', 'scripts/ac2100/ppp-2.5.5.patch', 'miwrt-feed/miwrt-xray/**', 'miwrt-feed/miwrt-tailscale/**') }}
@@ -196,9 +205,10 @@ jobs:
 
       # The key the BE7000 feed and releases are signed with. Its public half
       # goes into the image so miwrt-update can check a release signature and
-      # apk can trust a MiWRT feed later; the private half signs the checksum
-      # list of a release below. A fork without the secret builds an unsigned
-      # image that cannot self-update.
+      # apk can trust a MiWRT feed later. The private half is not written
+      # here: each of the two steps that sign (the feed's index, the checksum
+      # list of a release) writes it for itself and removes it again. A fork
+      # without the secret builds an unsigned image that cannot self-update.
       - name: Signing key
         env:
           APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
@@ -209,10 +219,8 @@ jobs:
             echo "SIGNED=0" >> "$GITHUB_ENV"
             exit 0
           fi
-          umask 077
-          printf '%s\n' "$APK_SIGNING_KEY" > "$RUNNER_TEMP/private-key.pem"
           mkdir -p ib/files/etc/apk/keys
-          openssl ec -in "$RUNNER_TEMP/private-key.pem" -pubout -out ib/files/etc/apk/keys/public-key.pem 2>/dev/null
+          printf '%s\n' "$APK_SIGNING_KEY" | openssl ec -pubout -out ib/files/etc/apk/keys/public-key.pem 2>/dev/null
           chmod 644 ib/files/etc/apk/keys/public-key.pem
           echo "public key sha256: $(sha256sum ib/files/etc/apk/keys/public-key.pem | cut -c1-16)"
           echo "SIGNED=1" >> "$GITHUB_ENV"
@@ -222,12 +230,19 @@ jobs:
       # unsigned feed, which is never published.
       - name: Build the feed packages
         if: steps.feed-cache.outputs.cache-hit != 'true'
+        env:
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
         run: |
           set -eu
           mkdir sdk-feed
           tar --zstd -xf sdk.tar.zst -C sdk-feed --strip-components=1
           key=
-          [ "${SIGNED:-0}" = 1 ] && key="$RUNNER_TEMP/private-key.pem"
+          if [ "${SIGNED:-0}" = 1 ]; then
+            # on disk for this step only, also when the build fails
+            key="$RUNNER_TEMP/private-key.pem"
+            trap 'rm -f "$key" sdk-feed/private-key.pem' EXIT
+            (umask 077; printf '%s\n' "$APK_SIGNING_KEY" > "$key")
+          fi
           scripts/ac2100/build-feed.sh sdk-feed ac2100-feed $key || {
             for l in ac2100-feed/*.log; do echo "::group::end of $l"; tail -n 60 "$l"; echo "::endgroup::"; done
             exit 1
@@ -296,7 +311,7 @@ jobs:
             echo "profile=$PROFILE"
             echo "repository=${{ github.repository }}"
             echo "commit=${{ github.sha }}"
-            echo "ref=${{ github.ref_name }}"
+            echo "ref=$REF_NAME"
             echo "run=${{ github.run_id }}"
             # the 5 GHz driver: mt76 of this release plus scripts/ac2100/mt76-patches
             sed 's/^\([0-9a-f]*\)  *lib\/modules\/[^/]*\/\(.*\)$/wifi_driver_sha256_\2=\1/' wifi-driver.sha256
@@ -305,13 +320,38 @@ jobs:
           # the checksum list names the files a release carries and nothing else
           (cd out && sha256sum "$DEVICE-squashfs-kernel1.bin" "$DEVICE-squashfs-rootfs0.bin" \
              "$DEVICE-squashfs-sysupgrade.bin" "$DEVICE.manifest" > "$SUMS")
-          if [ "${SIGNED:-0}" = 1 ]; then
-            # the list is signed with the key every image carries, so a router can
-            # tell that an update really comes from this build
-            openssl dgst -sha256 -sign "$RUNNER_TEMP/private-key.pem" -out "out/$SUMS.sig" "out/$SUMS"
-            openssl dgst -sha256 -verify ib/files/etc/apk/keys/public-key.pem -signature "out/$SUMS.sig" "out/$SUMS"
+          # The list of a release also names the release, the version and the
+          # model: miwrt-update holds them against the release it was
+          # offered, the version it runs and its own model. The lines start
+          # with "#", so sha256sum -c reads past them, and so does the updater
+          # of earlier releases, which looks for the line of its image only.
+          if [ -n "$RELEASE_TAG" ]; then
+            {
+              echo "# tag $RELEASE_TAG"
+              echo "# version $VER"
+              echo "# device $DEVICE"
+            } >> "out/$SUMS"
           fi
+          cat "out/$SUMS"
           ls -la out
+
+      # The list of a release is signed with the key every image carries, so
+      # a router can tell that an update really comes from this build. A run
+      # without a release tag is not signed: its image is a test build that
+      # stays with the run, and a signed list of it could be passed off as a
+      # release to routers in use.
+      - name: Sign the checksum list of a release
+        if: env.RELEASE_TAG != ''
+        env:
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+        run: |
+          set -eu
+          [ "${SIGNED:-0}" = 1 ] || { echo "::error::a release needs the signing key"; exit 1; }
+          key="$RUNNER_TEMP/private-key.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$APK_SIGNING_KEY" > "$key")
+          openssl dgst -sha256 -sign "$key" -out "out/$SUMS.sig" "out/$SUMS"
+          openssl dgst -sha256 -verify ib/files/etc/apk/keys/public-key.pem -signature "out/$SUMS.sig" "out/$SUMS"
 
       - name: Verify the image
         run: |
@@ -388,7 +428,7 @@ jobs:
             rsync -a --delete ../ac2100-feed/miwrt/ "$dir/"
             git add -A feed/ac2100
             git diff --cached --quiet && { echo "feed unchanged"; exit 0; }
-            git commit -q -m "feed: Redmi AC2100 packages, OpenWrt $OPENWRT (${RELEASE_TAG:-${{ github.ref_name }}})"
+            git commit -q -m "feed: Redmi AC2100 packages, OpenWrt $OPENWRT (${RELEASE_TAG:-$REF_NAME})"
             git push -q origin gh-pages && exit 0
             sleep $((i * 10))
           done
@@ -448,7 +488,7 @@ jobs:
           done
           exit 1
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: miwrt-ac2100-${{ env.OPENWRT }}-${{ github.run_id }}
           path: out/

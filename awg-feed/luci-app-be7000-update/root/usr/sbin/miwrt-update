@@ -4,6 +4,7 @@
 #   miwrt-update status   [--json]   what is installed, what was last seen
 #   miwrt-update check    [--json]   ask GitHub for the latest release
 #   miwrt-update download [--json]   fetch sysupgrade.bin + sums into /tmp, verify
+#   miwrt-update log                 what the last check, download or install wrote
 #   miwrt-update apply    [--yes]    download if needed, verify, sysupgrade
 #                         [--force]  also when the settings look too big (see below)
 #   miwrt-update autocheck [on|off]  daily check for a newer build, on by default
@@ -16,25 +17,47 @@
 # router runs (DEVICE=...), the tag prefix of the releases (TAG_PREFIX=...)
 # and, for a model whose checksum list has a name of its own, that name
 # (SUMS=...), so a router only ever takes the files meant for its own model.
+#
+# The checksum list of a release is signed with the key every image carries.
+# Besides the hashes it names the release it was made for:
+#
+#   <sha256>  <device>-squashfs-sysupgrade.bin
+#   # tag v2.4.0
+#   # version 2.4.0
+#   # device <device>
+#
+# Whoever can put files into a release or change what GitHub answers, but
+# does not have the key, can therefore not pass an older release or the
+# image of another model off as a new version: the three lines must be
+# there, must fit the release that was offered and this router, and the
+# version must be newer than the installed one.
 
 REPO="iroham/MiWRT"
 API="https://api.github.com/repos/$REPO/releases?per_page=30"
 RELEASE_FILE=/etc/miwrt-release
-STATE=/tmp/be7000-update.json
+# Everything the updater keeps between two calls lies in one folder that
+# only root can enter, see private_dir
 DIR=/tmp/be7000-update
-IMG="$DIR/sysupgrade.bin"
-SUMS="$DIR/sha256sums.txt"
-LOG=/tmp/be7000-update.log
+paths() {
+	STATE="$DIR/state.json"
+	IMG="$DIR/sysupgrade.bin"
+	SUMS="$DIR/sha256sums.txt"
+	LOG="$DIR/update.log"
+}
+paths
 
 JSON=0
 YES=0
 FORCE=0
+TOLOG=0
 SYSUBI=/sys/class/ubi
 for a in "$@"; do
 	case "$a" in
 	--json) JSON=1 ;;
 	--yes) YES=1 ;;
 	--force) FORCE=1 ;;
+	# the caller cannot open the log itself: the folder may not be there yet
+	--log) TOLOG=1 ;;
 	esac
 done
 CMD=${1:-status}
@@ -101,6 +124,28 @@ fail() {
 	exit 1
 }
 
+# /tmp is open to every local user. A folder of this name that someone else
+# made first, or a link, would let them swap the image after it was checked,
+# or choose the release that is offered; so only a folder of root's own that
+# nobody else can write to is used, and it is made closed to all others.
+private_dir() {
+	local mode uid
+	[ -e "$DIR" ] || [ -L "$DIR" ] || (umask 077; mkdir "$DIR" 2>/dev/null) || return 1
+	set -- $(ls -ldn "$DIR" 2>/dev/null)
+	mode=$1 uid=$3
+	[ "$uid" = "$(id -u)" ] || return 1
+	case "$mode" in
+	drwx------*) return 0 ;;
+	# made by an earlier version of this command: root's, never writable for others
+	drwx?-??-?*) chmod 700 "$DIR" ;;
+	*) return 1 ;;
+	esac
+}
+
+need_dir() {
+	private_dir || fail "$(t "папка $DIR создана не этой программой или это ссылка; удалите её (rm -rf $DIR) и повторите" "the folder $DIR was not made by this command, or it is a link; remove it (rm -rf $DIR) and try again")"
+}
+
 fetch() {
 	# uclient-fetch is what busybox wget is here; it needs libustream for https.
 	# Connections to GitHub get reset now and then, so try a few times.
@@ -115,7 +160,8 @@ fetch() {
 }
 
 do_check() {
-	local tmp=/tmp/be7000-releases.json release=/tmp/be7000-release-latest.json
+	need_dir
+	local tmp="$DIR/releases.json" release="$DIR/release-latest.json"
 	: >"$LOG"
 	fetch "$API" "$tmp" || fail "$(t "GitHub не отвечает или нет https (нужны ca-bundle и libustream)" "GitHub does not answer or there is no https (needs ca-bundle and libustream)")"
 	local tag name date body img_url sums_url img_size draft prerelease i=0
@@ -222,12 +268,12 @@ check_settings_fit() {
 }
 
 do_download() {
+	need_dir
 	[ -s "$STATE" ] || do_check
 	local url sums
 	url=$(jsonfilter -i "$STATE" -e '@.image_url')
 	sums=$(jsonfilter -i "$STATE" -e '@.sums_url')
 	[ -n "$url" ] && [ -n "$sums" ] || fail "$(t "в релизе нет sysupgrade.bin или $SUMS_NAME" "the release has no sysupgrade.bin or $SUMS_NAME")"
-	mkdir -p "$DIR"
 	# /tmp is RAM: the image has to fit, with room to spare for sysupgrade. The
 	# room is counted from the size of the image and not as one fixed figure: a
 	# router with 128 MB of memory takes its 12 MB image well, and never has
@@ -255,27 +301,60 @@ do_download() {
 	if fetch "$mirror/$SUMS_NAME" "$SUMS" && fetch "$mirror/$SUMS_NAME.sig" "$SUMS.sig" && fetch "$mirror/${url##*/}" "$IMG"; then
 		:
 	else
-		rm -f "$IMG" "$SUMS" "$SUMS.sig"
+		drop_download
 		fetch "$sums" "$SUMS" || fail "$(t "не удалось скачать $SUMS_NAME" "could not download $SUMS_NAME")"
 		fetch "$sums.sig" "$SUMS.sig" || fail "$(t "у релиза нет подписи ($SUMS_NAME.sig)" "the release is not signed (no $SUMS_NAME.sig)")"
 		fetch "$url" "$IMG" || { rm -f "$IMG"; fail "$(t "не удалось скачать образ" "could not download the image")"; }
 	fi
-	local pub=/rom/etc/apk/keys/public-key.pem
+	verify_image
+	sha256sum "$IMG" | awk '{print $1}' >"$DIR/verified"
+	check_settings_fit
+}
+
+# one "# <name> <value>" line of the signed list; nothing when it is not there exactly once
+signed_field() {
+	[ "$(grep -c "^# $1 " "$SUMS")" = 1 ] || return 0
+	sed -n "s/^# $1 //p" "$SUMS"
+}
+
+# The downloaded image is the one the signed list names, and the list was
+# made for the offered release, for this model and for a newer version than
+# the installed one. Run after a download and once more on the very file
+# that is handed to sysupgrade.
+verify_image() {
+	local pub=/rom/etc/apk/keys/public-key.pem want got tag cur stag sver sdev
 	[ -s "$pub" ] || pub=/etc/apk/keys/public-key.pem
+	[ -s "$IMG" ] && [ -s "$SUMS" ] && [ -s "$SUMS.sig" ] ||
+		{ drop_download; fail "$(t "образ или его подписанный список не скачаны" "the image or its signed list is not downloaded")"; }
 	openssl dgst -sha256 -verify "$pub" -signature "$SUMS.sig" "$SUMS" >/dev/null 2>&1 ||
-		{ rm -f "$SUMS" "$SUMS.sig" "$IMG"; fail "$(t "подпись релиза не подходит к ключу этой прошивки" "the release signature does not match this firmware's key")"; }
-	local want got
+		{ drop_download; fail "$(t "подпись релиза не подходит к ключу этой прошивки" "the release signature does not match this firmware's key")"; }
+	tag=$(jsonfilter -i "$STATE" -e '@.tag' 2>/dev/null)
+	stag=$(signed_field tag) sver=$(signed_field version) sdev=$(signed_field device)
+	[ -n "$stag" ] && [ -n "$sver" ] && [ -n "$sdev" ] ||
+		{ drop_download; fail "$(t "подписанный список релиза не называет версию и модель, такой релиз не ставится" "the signed list of the release does not name its version and model, such a release is not installed")"; }
+	[ -n "$tag" ] && [ "$stag" = "$tag" ] ||
+		{ drop_download; fail "$(t "подписанный список сделан для другого релиза: $stag, а предложен $tag" "the signed list was made for another release: $stag, offered was $tag")"; }
+	[ -n "$DEVICE" ] && [ "$sdev" = "$DEVICE" ] ||
+		{ drop_download; fail "$(t "подписанный список сделан для другой модели роутера" "the signed list was made for another router model")"; }
+	# a build without a version is never offered an update; its owner asks
+	# for one by hand, and there is no version to compare with
+	cur=$(installed_version)
+	[ "$cur" = dev ] || newer "$sver" "$cur" ||
+		{ drop_download; fail "$(t "подписанная версия $sver не новее установленной $cur" "the signed version $sver is not newer than the installed $cur")"; }
 	want=$(grep -- "$DEVICE-squashfs-sysupgrade\.bin\$" "$SUMS" | head -1 | awk '{print $1}')
 	got=$(sha256sum "$IMG" | awk '{print $1}')
-	[ -n "$want" ] && [ "$want" = "$got" ] || { rm -f "$IMG"; fail "$(t "контрольная сумма не совпала" "checksum mismatch")"; }
-	echo "$got" >"$DIR/verified"
-	check_settings_fit
+	[ -n "$want" ] && [ "$want" = "$got" ] || { drop_download; fail "$(t "контрольная сумма не совпала" "checksum mismatch")"; }
+}
+
+drop_download() {
+	rm -f "$IMG" "$SUMS" "$SUMS.sig" "$DIR/verified"
 }
 
 # The download takes longer than an rpc call may last on a slow link to
 # GitHub (uhttpd gives up after 60 s), so the page starts it in the
 # background and polls how far it got.
 print_download() {
+	need_dir
 	local running=false ok=false err="" bytes=0 total
 	total=$(jsonfilter -i "$STATE" -e '@.image_size' 2>/dev/null)
 	[ -f "$IMG" ] && bytes=$(wc -c <"$IMG")
@@ -294,7 +373,7 @@ print_download() {
 }
 
 download_start() {
-	mkdir -p "$DIR"
+	need_dir
 	if [ -f "$DIR/dl.pid" ] && kill -0 "$(cat "$DIR/dl.pid")" 2>/dev/null; then
 		print_download
 		return
@@ -307,7 +386,8 @@ download_start() {
 }
 
 downloaded_ok() {
-	[ -s "$IMG" ] && [ -s "$DIR/verified" ] && [ "$(sha256sum "$IMG" | awk '{print $1}')" = "$(cat "$DIR/verified")" ]
+	[ -s "$IMG" ] && [ -s "$SUMS" ] && [ -s "$SUMS.sig" ] && [ -s "$DIR/verified" ] &&
+		[ "$(sha256sum "$IMG" | awk '{print $1}')" = "$(cat "$DIR/verified")" ]
 }
 
 # The cached answer from GitHub remembers whether it was newer than what was
@@ -337,7 +417,7 @@ watch_loop() {
 	[ "$(installed_version)" = dev ] && exit 0
 	# its own log, so a check in the background cannot wipe the log of an
 	# update that is downloading right now
-	LOG=/tmp/be7000-update-watch.log
+	LOG="$DIR/watch.log"
 	sleep 240
 	while :; do
 		wait=1800
@@ -353,6 +433,9 @@ watch_loop() {
 
 print_status() {
 	local cur tagf datef build
+	# a folder that is not ours is not read: the status then says what it
+	# says before the first check
+	private_dir || { DIR=/nonexistent; paths; }
 	refresh_available
 	cur=$(installed_version)
 	tagf=$(installed_field TAG)
@@ -399,6 +482,8 @@ download-start)
 	download_start ;;
 download-status)
 	print_download ;;
+log)
+	private_dir && cat "$LOG" 2>/dev/null ;;
 autocheck)
 	case "$2" in
 	on|off)
@@ -413,12 +498,19 @@ autocheck)
 watch)
 	watch_loop ;;
 apply)
+	need_dir
+	if [ "$TOLOG" = 1 ]; then : >"$LOG"; exec >>"$LOG" 2>&1; fi
 	[ -s "$STATE" ] || do_check
 	avail=$(jsonfilter -i "$STATE" -e '@.available')
-	if [ "$avail" != 1 ] && [ "$avail" != true ] && [ "$YES" != 1 ]; then
-		fail "$(t "новой версии нет, а принудительно только с --yes" "no newer version, forcing needs --yes")"
+	if [ "$avail" != 1 ] && [ "$avail" != true ]; then
+		# only a build without a version can be told to take the latest release anyway
+		[ "$(installed_version)" = dev ] || fail "$(t "новой версии нет" "no newer version")"
+		[ "$YES" = 1 ] || fail "$(t "у этой сборки нет номера версии, последний релиз ставится только с --yes" "this build has no version number, the latest release is installed only with --yes")"
 	fi
-	if downloaded_ok; then check_settings_fit; else do_download; fi
+	# the marker of an earlier check only saves the download: the signature,
+	# the release it names and the checksum are checked again here, on the
+	# file that goes to sysupgrade
+	if downloaded_ok; then verify_image; check_settings_fit; else do_download; fi
 	if [ "$YES" != 1 ]; then
 		printf "$(t 'Поставить %s поверх %s? Настройки сохранятся, роутер перезагрузится. [y/N] ' 'Install %s over %s? Settings are kept, the router reboots. [y/N] ')" "$(jsonfilter -i "$STATE" -e '@.latest')" "$(installed_version)"
 		read -r ans
@@ -429,5 +521,5 @@ apply)
 	rm -f /etc/.miwrt_running
 	exec sysupgrade -v "$IMG" ;;
 *)
-	echo "usage: miwrt-update status|check|download|download-start|download-status|apply|autocheck [on|off]|watch [--json] [--yes] [--force]" >&2; exit 2 ;;
+	echo "usage: miwrt-update status|check|download|download-start|download-status|log|apply|autocheck [on|off]|watch [--json] [--yes] [--force]" >&2; exit 2 ;;
 esac

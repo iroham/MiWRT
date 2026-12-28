@@ -22,7 +22,9 @@ name: Build
 # moves on.
 #
 # The apk indexes are signed with the same key the images trust, taken from
-# the APK_SIGNING_KEY secret.
+# the APK_SIGNING_KEY secret. The key is written to disk right before the
+# packages are built and removed once the checksum list of a release is
+# signed; a run that only warms the cache never gets it.
 
 on:
   workflow_dispatch:
@@ -83,9 +85,13 @@ jobs:
     timeout-minutes: 340
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: repo
+          # the job's token is not left in repo/.git/config for everything
+          # the build runs to read: the steps that publish hand it over
+          # themselves
+          persist-credentials: false
 
       # The OpenWrt tree plus a toolchain does not fit next to the preinstalled
       # SDKs the runner image ships.
@@ -148,20 +154,6 @@ jobs:
           # the LuCI theme lives in this repo, not in any feed
           cp -a ../repo/luci-theme-miwrt package/
 
-      - name: Signing key
-        env:
-          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
-        run: |
-          cd owrt
-          if [ -z "$APK_SIGNING_KEY" ]; then
-            echo "APK_SIGNING_KEY secret is not set" >&2
-            exit 1
-          fi
-          printf '%s\n' "$APK_SIGNING_KEY" > private-key.pem
-          chmod 600 private-key.pem
-          openssl ec -in private-key.pem -pubout -out public-key.pem 2>/dev/null
-          echo "public key sha256: $(sha256sum public-key.pem | cut -c1-16)"
-
       - name: Pin and install feeds
         run: |
           cd owrt
@@ -190,11 +182,6 @@ jobs:
           grep -q '^src-link awgproto ' feeds.conf.default || echo "src-link awgproto $PWD/awg-proto-feed" >> feeds.conf.default
           grep -q '^src-link miwrt ' feeds.conf.default || echo "src-link miwrt $PWD/miwrt-feed" >> feeds.conf.default
           ./scripts/feeds update -a
-          # ByeDPI keeps the release version as a workflow placeholder in its
-          # package recipe. The source is pinned above, so use the tag recorded
-          # by that exact checkout instead of asking GitHub during the build.
-          byedpi_ver=$(sed 's/^v//' feeds/byedpi/.last_release_tag)
-          sed -i "s/PKG_VERSION:=@VERSION@/PKG_VERSION:=$byedpi_ver/" feeds/byedpi/byedpi/Makefile
           # Current NetShift calls BuildPackage a second time after luci.mk
           # already did it. OpenWrt then generates two Kconfig entries with a
           # dependency on themselves.
@@ -218,9 +205,20 @@ jobs:
             fi
             ./scripts/feeds update -i "$feed"
           done
+          # ByeDPI keeps the release version as a placeholder for its own
+          # workflow. patches/feeds/byedpi writes the version together with
+          # the hash of that source archive; it has to be the version the
+          # pinned checkout records.
+          [ "v$(sed -n 's/^PKG_VERSION:=//p' feeds/byedpi/byedpi/Makefile)" = "$(cat feeds/byedpi/.last_release_tag)" ] ||
+            { echo "::error::patches/feeds/byedpi sets another version than feeds/byedpi/.last_release_tag ($(cat feeds/byedpi/.last_release_tag))"; exit 1; }
           ./scripts/feeds install -a
 
       - name: Configure
+        env:
+          # what was typed into the form reaches the script as a value, never
+          # as a part of its text
+          WARM: ${{ inputs.warm }}
+          TEST_PACKAGES: ${{ inputs.warm && inputs.test_packages || '' }}
         run: |
           cd owrt
           cp ../repo/config.buildinfo .config
@@ -271,17 +269,17 @@ jobs:
           # kmod-* stay =m: selected kmods feed the kernel config, so dropping
           # them would change the kernel hash (vermagic) and the debug image
           # could no longer install modules from the release feed.
-          case "$REL_TAG:${{ inputs.warm }}" in
+          case "$REL_TAG:$WARM" in
             debug-*|*:true)
               sed -i '/^CONFIG_PACKAGE_kmod-/!s/^\(CONFIG_PACKAGE_[^=]*\)=m$/# \1 is not set/' .config
               # a warm run can still build a few packages to test
-              for p in ${{ inputs.warm && inputs.test_packages || '' }}; do
+              for p in $TEST_PACKAGES; do
                 case "$p" in *[!A-Za-z0-9._+-]*) echo "::error::bad package name '$p'"; exit 1 ;; esac
                 sed -i "/^# CONFIG_PACKAGE_$p is not set\$/d; /^CONFIG_PACKAGE_$p=/d" .config
                 echo "CONFIG_PACKAGE_$p=m" >> .config
               done
               make defconfig
-              for p in ${{ inputs.warm && inputs.test_packages || '' }}; do
+              for p in $TEST_PACKAGES; do
                 grep -q "^CONFIG_PACKAGE_$p=m" .config || { echo "::error::test package $p did not survive defconfig"; exit 1; }
               done
               ;;
@@ -289,11 +287,17 @@ jobs:
           echo "packages as modules: $(grep -c '=m$' .config)"
           grep -q '^CONFIG_CCACHE=y' .config || { echo "::error::CONFIG_CCACHE did not survive defconfig"; exit 1; }
 
+      # Everything that is downloaded from here on is compiled or run on this
+      # machine, later next to the signing key. A recipe that takes a
+      # download without a hash stops the build here.
+      - name: No download without a check
+        run: sh repo/scripts/check-source-hashes.sh owrt repo
+
       # The toolchain and the kernel do not change between runs while the port
       # commit is pinned, so keep them. This is the difference between three
       # hours and forty minutes.
       - name: Cache toolchain and sources
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             owrt/dl
@@ -310,7 +314,7 @@ jobs:
       # per run so every run saves its own snapshot, and restore-keys pick
       # the most recent one. Roughly halves the kernel and world steps.
       - name: Cache compiler output
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: owrt/.ccache
           key: ccache-${{ env.OWRT_COMMIT }}-${{ github.run_id }}
@@ -318,7 +322,13 @@ jobs:
             ccache-${{ env.OWRT_COMMIT }}-
 
       - name: Download sources
-        run: cd owrt && make -j"$(nproc)" download
+        run: |
+          cd owrt
+          # The two archives of ath11k-firmware are packed from pinned git
+          # commits and have no hash a copy out of the cache could be held
+          # against (patches/tree/015), so they are packed again every time.
+          rm -f dl/ath11k-firmware-2024.10.14~*.tar.zst dl/ath11k-legacy-firmware-*.tar.zst
+          make -j"$(nproc)" download
 
       - name: Build toolchain and kernel
         run: |
@@ -360,6 +370,30 @@ jobs:
           } > files/etc/miwrt-release
           cat files/etc/miwrt-release
 
+      # The key the packages, their indexes and the checksum list of a
+      # release are signed with; its public half goes into the image. The
+      # package build is the first to use it (package/Makefile makes every
+      # package depend on private-key.pem and public-key.pem, nothing before
+      # does), so it is not on disk while the feeds are fetched and their
+      # recipes read, the sources downloaded and the toolchain and kernel
+      # built. A run that only warms the compiler cache publishes nothing and
+      # its packages go nowhere: it gets no key, and the build makes a
+      # throwaway one for itself (the same rule in package/Makefile). Test
+      # packages are meant to be installed on a router, so that run has it.
+      - name: Signing key
+        if: "!inputs.warm || inputs.test_packages != '' || inputs.release_tag != ''"
+        env:
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+        run: |
+          cd owrt
+          if [ -z "$APK_SIGNING_KEY" ]; then
+            echo "APK_SIGNING_KEY secret is not set" >&2
+            exit 1
+          fi
+          (umask 077; printf '%s\n' "$APK_SIGNING_KEY" > private-key.pem)
+          openssl ec -in private-key.pem -pubout -out public-key.pem 2>/dev/null
+          echo "public key sha256: $(sha256sum public-key.pem | cut -c1-16)"
+
       - name: Build everything
         run: |
           cd owrt
@@ -387,12 +421,57 @@ jobs:
           head -n 1 staging_dir/hostpkg/lib/go-*/VERSION || true
           grep -E '^(uhttpd|uhttpd-mod-ubus|libubox[0-9]*|libubus[0-9]*|ubusd|rpcd|curl|libcurl[0-9]*|px5g-mbedtls|ca-bundle|libc|miniupnpd-nftables|cryptsetup|miwrt-tailscale|zapret2) ' "bin/targets/$TARGET/$DEVICE.manifest"
 
+      # The checksum list of a release. For a v* release it is signed with the
+      # key every image carries, so a router can tell that an update really
+      # comes from this build and not just from whoever can upload a release.
+      # The signed list also names the release, the version and the model:
+      # miwrt-update holds them against the release it was offered, the
+      # version it runs and its own model, so an older release or a test
+      # build cannot be passed off as a new version. These lines start with
+      # "#": sha256sum -c reads past them, and so does the updater of earlier
+      # releases, which looks for the line of its image only.
+      # A debug-* build is not signed. It is never offered as an update, and
+      # its list would be one more thing the release key vouches for.
+      - name: Checksum list of the release
+        if: (github.ref_type == 'tag' || inputs.release_tag != '') && (startsWith(env.REL_TAG, 'v') || startsWith(env.REL_TAG, 'debug-'))
+        run: |
+          TAG="$REL_TAG"
+          mkdir -p out
+          cd out
+          cp "../owrt/bin/targets/$TARGET/$DEVICE-squashfs-factory.ubi" .
+          cp "../owrt/bin/targets/$TARGET/$DEVICE-squashfs-sysupgrade.bin" .
+          cp "../owrt/bin/targets/$TARGET/$DEVICE.manifest" .
+          sha256sum "$DEVICE-squashfs-factory.ubi" "$DEVICE-squashfs-sysupgrade.bin" > sha256sums.txt
+          case "$TAG" in
+            v*)
+              # a pushed tag has not been through "Check the release tag"
+              printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+(\.[0-9]+)*(-[0-9A-Za-z][0-9A-Za-z.-]*)?$' ||
+                { echo "::error::a release tag must look like v2.0.1, got '$TAG'"; exit 1; }
+              VER="${TAG#v}"; VER="${VER%%-*}"
+              {
+                echo "# tag $TAG"
+                echo "# version $VER"
+                echo "# device $DEVICE"
+              } >> sha256sums.txt
+              openssl dgst -sha256 -sign ../owrt/private-key.pem -out sha256sums.txt.sig sha256sums.txt
+              openssl dgst -sha256 -verify ../owrt/public-key.pem -signature sha256sums.txt.sig sha256sums.txt
+              ;;
+          esac
+          cat sha256sums.txt
+
+      # nothing after this point signs
+      - name: Remove the signing key
+        if: always()
+        run: rm -f owrt/private-key.pem
+
       - name: Keep the test packages
         if: inputs.warm && inputs.test_packages != ''
+        env:
+          TEST_PACKAGES: ${{ inputs.test_packages }}
         run: |
           set -eu
           mkdir -p test-packages
-          for p in ${{ inputs.test_packages }}; do
+          for p in $TEST_PACKAGES; do
             f=$(find owrt/bin/packages/$ARCH -name "$p-[0-9]*.apk" | head -n 1)
             [ -n "$f" ] || { echo "::error::$p was not built"; exit 1; }
             cp "$f" test-packages/
@@ -400,7 +479,7 @@ jobs:
           ls -la test-packages
           (cd test-packages && sha256sum *.apk)
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: inputs.warm && inputs.test_packages != ''
         with:
           name: be7000-test-packages-${{ github.run_id }}
@@ -458,7 +537,7 @@ jobs:
           cp "owrt/bin/targets/$TARGET/$DEVICE-squashfs-sysupgrade.bin" "owrt/bin/targets/$TARGET/$DEVICE.manifest" test-image/
           (cd test-image && sha256sum ./*)
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: "github.ref_type != 'tag' && inputs.release_tag == '' && github.ref != 'refs/heads/main' && !inputs.warm"
         with:
           name: be7000-test-image-${{ github.run_id }}
@@ -474,16 +553,10 @@ jobs:
             debug-*) VER="$TAG"; ZIP="miwrt-be7000-$TAG.zip" ;;
             *) VER="${TAG#v}"; VER="${VER%%-*}"; ZIP="miwrt-be7000-v$VER.zip" ;;
           esac
+          # the images and their checksum list are in out/ already, see
+          # "Checksum list of the release"
           mkdir -p out/zip
           cd out
-          cp "../owrt/bin/targets/$TARGET/$DEVICE-squashfs-factory.ubi" .
-          cp "../owrt/bin/targets/$TARGET/$DEVICE-squashfs-sysupgrade.bin" .
-          cp "../owrt/bin/targets/$TARGET/$DEVICE.manifest" .
-          sha256sum "$DEVICE-squashfs-factory.ubi" "$DEVICE-squashfs-sysupgrade.bin" > sha256sums.txt
-          # The checksum list is signed with the key every image carries, so a router can tell that an
-          # update really comes from this build and not just from whoever can upload a release.
-          openssl dgst -sha256 -sign ../owrt/private-key.pem -out sha256sums.txt.sig sha256sums.txt
-          openssl dgst -sha256 -verify ../owrt/public-key.pem -signature sha256sums.txt.sig sha256sums.txt
           cp "$DEVICE-squashfs-factory.ubi" ../repo/scripts/install-from-stock.sh ../repo/scripts/install-from-openwrt.sh \
              ../repo/scripts/rollback-to-stock.sh ../repo/docs/instruction/*.txt sha256sums.txt zip/
           # the index's first line carries the version
@@ -507,7 +580,9 @@ jobs:
             args=(--generate-notes)
           fi
           assets=("$ZIP" "$DEVICE-squashfs-factory.ubi" \
-                  "$DEVICE-squashfs-sysupgrade.bin" "$DEVICE.manifest" sha256sums.txt sha256sums.txt.sig)
+                  "$DEVICE-squashfs-sysupgrade.bin" "$DEVICE.manifest" sha256sums.txt)
+          # only the list of a v* release is signed
+          [ ! -f sha256sums.txt.sig ] || assets+=(sha256sums.txt.sig)
           # The release of this tag may already exist: the Redmi AC2100 build
           # (build-ac2100.yml) runs for the same tag, is much faster and puts
           # its files into the same release; or it was made by hand or by an

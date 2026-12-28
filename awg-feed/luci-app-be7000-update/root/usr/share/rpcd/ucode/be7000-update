@@ -1,9 +1,8 @@
 'use strict';
 
-import { popen, access, readfile } from 'fs';
+import { popen, access } from 'fs';
 
 const BIN = '/usr/sbin/miwrt-update';
-const LOG = '/tmp/be7000-update.log';
 
 function shellquote(s) {
 	return `'${replace(s, "'", "'\\''")}'`;
@@ -59,10 +58,12 @@ return {
 			}
 		},
 		// sysupgrade never returns; start it detached and let the page poll
-		// until the router goes away.
+		// until the router goes away. The log lies in the updater's own
+		// folder, which only miwrt-update makes and checks, so it writes
+		// and reads the log itself (--log, log).
 		apply: {
 			call: function() {
-				let fd = popen(`(${shellquote(BIN)} apply --yes >${LOG} 2>&1 &) ; echo started`, 'r');
+				let fd = popen(`(${shellquote(BIN)} apply --yes --log >/dev/null 2>&1 &) ; echo started`, 'r');
 				let out = fd ? fd.read('all') : '';
 				if (fd)
 					fd.close();
@@ -71,8 +72,7 @@ return {
 		},
 		log: {
 			call: function() {
-				let t = readfile(LOG);
-				return { ok: true, log: t ?? '' };
+				return { ok: true, log: run([ 'log' ]).output };
 			}
 		}
 	}

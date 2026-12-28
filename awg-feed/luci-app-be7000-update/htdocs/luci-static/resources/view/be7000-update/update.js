@@ -15,8 +15,9 @@ var callAutoSet = rpc.declare({ object: 'be7000-update', method: 'autocheck_set'
 // The release text on GitHub is Markdown and carries Russian, English and
 // Chinese one after another. Show the part in the language of the page and
 // draw the Markdown that is used there: headings, lists, `code`, **bold**,
-// links. Everything goes through E(), so nothing from the text is ever parsed
-// as HTML.
+// links. E() takes a bare string as HTML, so every piece of text is handed
+// to it inside an array, which makes a text node: nothing from the release
+// text, or from any other answer of the updater, is ever parsed as HTML.
 function uiLang() {
 	var l = document.documentElement.lang || '';
 	return /^zh/i.test(l) ? 'zh' : /^en/i.test(l) ? 'en' : 'ru';
@@ -38,12 +39,12 @@ function inlineMd(text) {
 			out.push(text.slice(last, m.index));
 		var t = m[0];
 		if (t[0] === '`')
-			out.push(E('code', {}, t.slice(1, -1)));
+			out.push(E('code', {}, [ t.slice(1, -1) ]));
 		else if (t[0] === '*')
-			out.push(E('strong', {}, t.slice(2, -2)));
+			out.push(E('strong', {}, [ t.slice(2, -2) ]));
 		else {
 			var k = t.indexOf('](');
-			out.push(E('a', { 'href': t.slice(k + 2, -1), 'target': '_blank', 'rel': 'noopener' }, t.slice(1, k)));
+			out.push(E('a', { 'href': t.slice(k + 2, -1), 'target': '_blank', 'rel': 'noopener' }, [ t.slice(1, k) ]));
 		}
 		last = m.index + t.length;
 	}
@@ -145,10 +146,10 @@ return view.extend({
 		var btn = ev.target;
 		btn.disabled = true;
 		var label = _('Скачиваю образ и проверяю сумму. Не выключайте роутер.');
-		var text = E('p', { 'class': 'spinning' }, label);
+		var text = E('p', { 'class': 'spinning' }, [ label ]);
 		ui.showModal(_('Обновление'), [
 			text,
-			E('pre', { 'id': 'be7000-update-log', 'style': 'max-height:14em;overflow:auto' }, '')
+			E('pre', { 'id': 'be7000-update-log', 'style': 'max-height:14em;overflow:auto' }, [])
 		]);
 		var fail = function(msg) {
 			ui.hideModal();
@@ -188,7 +189,7 @@ return view.extend({
 					}).catch(function() {
 						// the router is rebooting into the new image
 						ui.showModal(_('Обновление'), [
-							E('p', { 'class': 'spinning' }, _('Роутер перезагружается в новую версию. Страница обновится сама.'))
+							E('p', { 'class': 'spinning' }, [ _('Роутер перезагружается в новую версию. Страница обновится сама.') ])
 						]);
 						if (tries > 6)
 							window.setTimeout(function() { window.location.reload(); }, 60000);
@@ -208,48 +209,48 @@ return view.extend({
 
 		var rows = [
 			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left', 'width': '33%' }, _('Установлено')),
-				E('td', { 'class': 'td left' }, (inst.version || 'dev') + (inst.tag ? ' (' + inst.tag + ')' : '') + (inst.date ? ', ' + _('собрано %s').format(fmtDate(inst.date)) : ''))
+				E('td', { 'class': 'td left', 'width': '33%' }, [ _('Установлено') ]),
+				E('td', { 'class': 'td left' }, [ (inst.version || 'dev') + (inst.tag ? ' (' + inst.tag + ')' : '') + (inst.date ? ', ' + _('собрано %s').format(fmtDate(inst.date)) : '') ])
 			]),
 			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left' }, _('Последняя на GitHub')),
-				E('td', { 'class': 'td left' }, latest ? (latest.latest + (latest.published_at ? ', ' + fmtDate(latest.published_at) : '') + (latest.image_size ? ', ' + _('образ %s').format(mb(latest.image_size)) : '')) : _('ещё не проверяли'))
+				E('td', { 'class': 'td left' }, [ _('Последняя на GitHub') ]),
+				E('td', { 'class': 'td left' }, [ latest ? (latest.latest + (latest.published_at ? ', ' + fmtDate(latest.published_at) : '') + (latest.image_size ? ', ' + _('образ %s').format(mb(latest.image_size)) : '')) : _('ещё не проверяли') ])
 			])
 		];
 
 		var status;
 		if (!latest)
-			status = E('p', {}, _('Нажмите "Проверить", страница спросит GitHub, есть ли версия новее.'));
+			status = E('p', {}, [ _('Нажмите "Проверить", страница спросит GitHub, есть ли версия новее.') ]);
 		else if (avail)
-			status = E('p', { 'style': 'color:#c60' }, _('Есть обновление. Ставится обычным sysupgrade с сохранением настроек, образ проверяется по контрольной сумме из релиза.'));
+			status = E('p', { 'style': 'color:#c60' }, [ _('Есть обновление. Ставится обычным sysupgrade с сохранением настроек, образ проверяется по контрольной сумме из релиза.') ]);
 		else
-			status = E('p', {}, _('Стоит последняя версия.'));
+			status = E('p', {}, [ _('Стоит последняя версия.') ]);
 
 		var buttons = [
-			E('button', { 'class': 'btn', 'click': ui.createHandlerFn(self, 'check') }, _('Проверить'))
+			E('button', { 'class': 'btn', 'click': ui.createHandlerFn(self, 'check') }, [ _('Проверить') ])
 		];
 		if (avail)
-			buttons.push(E('button', { 'class': 'btn cbi-button-action important', 'style': 'margin-left:.5em', 'click': function(ev) { return self.apply(ev, st); } }, _('Скачать и установить %s').format(latest.latest)));
+			buttons.push(E('button', { 'class': 'btn cbi-button-action important', 'style': 'margin-left:.5em', 'click': function(ev) { return self.apply(ev, st); } }, [ _('Скачать и установить %s').format(latest.latest) ]));
 
 		var autoBox = E('input', { 'type': 'checkbox', 'change': ui.createHandlerFn(self, 'setAuto') });
 		autoBox.checked = (st.autocheck !== false);
 		var auto = E('div', { 'class': 'cbi-section' }, [
-			E('h3', {}, _('Автоматическая проверка')),
-			E('p', {}, _('Раз в сутки роутер сам спрашивает у GitHub, вышла ли новая версия, и сообщает об этом. На странице Статус, Обзор появляется блок с новой версией, а в верхней панели кнопка. Роутер отправляет один запрос к api.github.com и ничего о вас не передаёт. Обновление само не ставится, решение всегда за вами.')),
+			E('h3', {}, [ _('Автоматическая проверка') ]),
+			E('p', {}, [ _('Раз в сутки роутер сам спрашивает у GitHub, вышла ли новая версия, и сообщает об этом. На странице Статус, Обзор появляется блок с новой версией, а в верхней панели кнопка. Роутер отправляет один запрос к api.github.com и ничего о вас не передаёт. Обновление само не ставится, решение всегда за вами.') ]),
 			E('label', { 'style': 'display:flex;align-items:center;gap:.5em' }, [ autoBox, _('Проверять наличие новой версии автоматически') ]),
-			E('p', { 'style': 'opacity:.7;font-size:90%' }, _('Сборки без номера версии, например собранные самостоятельно, не проверяются.'))
+			E('p', { 'style': 'opacity:.7;font-size:90%' }, [ _('Сборки без номера версии, например собранные самостоятельно, не проверяются.') ])
 		]);
 
 		var notes = null;
 		if (latest && latest.body)
 			notes = E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('Что в %s').format(latest.latest)),
+				E('h3', {}, [ _('Что в %s').format(latest.latest) ]),
 				E('div', { 'class': 'be7000-notes' }, renderNotes(latest.body))
 			]);
 
 		return E('div', { 'id': 'be7000-update' }, [
-			E('h2', {}, _('Обновление сборки')),
-			E('div', { 'class': 'cbi-map-descr' }, _('Проверка новых версий этой сборки на GitHub и установка без ручной загрузки файлов. Модули ядра и пакеты фида после обновления подхватываются под новое ядро сами.')),
+			E('h2', {}, [ _('Обновление сборки') ]),
+			E('div', { 'class': 'cbi-map-descr' }, [ _('Проверка новых версий этой сборки на GitHub и установка без ручной загрузки файлов. Модули ядра и пакеты фида после обновления подхватываются под новое ядро сами.') ]),
 			E('div', { 'class': 'cbi-section' }, [
 				E('table', { 'class': 'table' }, rows),
 				status,

@@ -1,0 +1,30 @@
+Subject: byedpi: the version and the hash of its source archive
+
+The recipe takes the source as GitHub's archive of a release tag and did
+not check it (PKG_HASH:=skip), with the version left as a placeholder for
+the feed's own workflow. A tag can be moved to other code by whoever owns
+the project. The version is now written here, the one the pinned feed
+commit records in .last_release_tag (the build checks that the two agree),
+together with the SHA-256 of that archive as GitHub serves it.
+
+To move to another version: change PKG_VERSION, download
+https://github.com/hufrea/byedpi/archive/v<version>.tar.gz, compare it with
+a second source and put its sha256sum into PKG_HASH.
+
+--- a/byedpi/Makefile
++++ b/byedpi/Makefile
+@@ -1,12 +1,12 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=byedpi
+-PKG_VERSION:=@VERSION@
++PKG_VERSION:=0.17.3
+ PKG_RELEASE:=1
+ 
+ PKG_SOURCE:=v$(PKG_VERSION).tar.gz
+ PKG_SOURCE_URL:=https://github.com/hufrea/byedpi/archive/
+-PKG_HASH:=skip
++PKG_HASH:=0a9cb8585554c68c3e2be88c33c9bf6f99f8e8c7f54b362285adab99e262566c
+ 
+ PKG_LICENSE:=MIT
+ PKG_LICENSE_FILES:=LICENSE

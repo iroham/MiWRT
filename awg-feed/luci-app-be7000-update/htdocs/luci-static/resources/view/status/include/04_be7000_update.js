@@ -5,6 +5,8 @@
 // Status, Overview: a block that appears only when a newer build is out. The
 // answer comes from the daily check of be7000-update (rpcd object
 // be7000-update, state file in /tmp), so this never waits for GitHub.
+// E() takes a bare string as HTML: text goes in inside an array, which makes
+// a text node.
 
 var callStatus = rpc.declare({ object: 'be7000-update', method: 'status' });
 
@@ -54,17 +56,17 @@ return baseclass.extend({
 		var cur = (st.installed && st.installed.version) || '';
 
 		var rows = [
-			E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left', 'width': '33%' }, tx.installed), E('td', { 'class': 'td left' }, cur) ]),
-			E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left' }, tx.latest), E('td', { 'class': 'td left' }, [
-				E('strong', {}, latest.latest),
+			E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left', 'width': '33%' }, [ tx.installed ]), E('td', { 'class': 'td left' }, [ cur ]) ]),
+			E('tr', { 'class': 'tr' }, [ E('td', { 'class': 'td left' }, [ tx.latest ]), E('td', { 'class': 'td left' }, [
+				E('strong', {}, [ latest.latest ]),
 				latest.published_at ? ', ' + new Date(latest.published_at).toLocaleDateString() : ''
 			]) ])
 		];
 
 		return E('div', {}, [
 			E('table', { 'class': 'table' }, rows),
-			E('p', {}, tx.text),
-			E('a', { 'class': 'cbi-button cbi-button-action important', 'href': L.url('admin/system/be7000-update') }, tx.open)
+			E('p', {}, [ tx.text ]),
+			E('a', { 'class': 'cbi-button cbi-button-action important', 'href': L.url('admin/system/be7000-update') }, [ tx.open ])
 		]);
 	}
 });
