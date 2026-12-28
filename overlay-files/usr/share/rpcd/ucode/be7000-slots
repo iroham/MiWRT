@@ -10,10 +10,12 @@ function backup_file(f) {
 	return type(f) == 'string' && match(f, /^\/tmp\/be7000-slot-backup\/[A-Za-z0-9._-]+\.img\.gz$/s) && stat(f)?.type == 'file';
 }
 
+// The .meta beside a backup may have been uploaded: only values made of
+// plain characters are passed on to the page, anything else is left out.
 function meta_of(f) {
 	let m = {};
-	for (let l in split(readfile(`${f}.meta`) ?? '', '\n')) {
-		let kv = match(l, /^([a-z0-9]+)=(.*)$/);
+	for (let l in split(readfile(`${f}.meta`, 4096) ?? '', '\n')) {
+		let kv = match(l, /^([a-z0-9]+)=([A-Za-z0-9 ._:+,()-]{0,128})$/);
 		if (kv)
 			m[kv[1]] = kv[2];
 	}

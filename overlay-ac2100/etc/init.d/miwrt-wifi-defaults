@@ -39,9 +39,11 @@ START=99
 
 MARK=/etc/.miwrt_wifi_defaults
 SSID=MiWRT
-# Only a unit whose serial cannot be read gets this shared password. It is in
-# the instructions; change it.
-FALLBACK_KEY=miwrt-ac2100
+# A unit whose serial cannot be read gets a random password. Nobody knows it,
+# so it is kept in KEYFILE and /etc/profile.d/miwrt-wifi-key.sh shows it to
+# whoever logs in over a LAN port or the serial console, until the network
+# has another password.
+KEYFILE=/etc/miwrt-wifi-key
 
 default_key() {
 	local sn part
@@ -51,7 +53,18 @@ default_key() {
 		[ -n "$part" ] && sn="$(strings "/dev/${part}ro" 2>/dev/null | sed -n 's/^SN=//p' | head -1 | tr -cd 'A-Za-z0-9')"
 	fi
 	if [ "${#sn}" -ge 8 ] && [ "${#sn}" -le 63 ]; then echo "$sn"; return 0; fi
-	echo "$FALLBACK_KEY"
+	return 1
+}
+
+# 16 characters, without the ones that are easy to mix up
+random_key() {
+	local k="" i=0
+	while [ ${#k} -lt 16 ] && [ $i -lt 20 ]; do
+		k="$k$(head -c 64 /dev/urandom 2>/dev/null | tr -dc 'a-hjkmnp-z2-9')"
+		i=$((i + 1))
+	done
+	[ ${#k} -ge 16 ] || return 1
+	echo "$k" | cut -c1-16
 }
 
 configured() {
@@ -91,8 +104,13 @@ boot() {
 			logger -t miwrt-wifi-defaults "this router was set up before (root password or Wi-Fi), Wi-Fi left as it is"
 			exit 0
 		fi
+		HOW=serial
+		KEY="$(default_key)" || { HOW=random; KEY="$(random_key)"; } || {
+			# the mark is not set: the next boot tries again
+			logger -t miwrt-wifi-defaults "fresh install: no password could be made for the default network, Wi-Fi stays off"
+			exit 0
+		}
 		radio_settings
-		KEY="$(default_key)"
 		for r in 0 1; do
 			uci -q get wireless.radio$r >/dev/null || continue
 			uci -q set wireless.radio$r.disabled=0
@@ -108,8 +126,9 @@ boot() {
 		done
 		uci commit wireless
 		touch "$MARK"
-		if [ "$KEY" = "$FALLBACK_KEY" ]; then
-			logger -t miwrt-wifi-defaults "fresh install: Wi-Fi $SSID enabled on both bands, serial not readable, shared default password in use: change it"
+		if [ "$HOW" = random ]; then
+			( umask 077; echo "$KEY" > "$KEYFILE" )
+			logger -t miwrt-wifi-defaults "fresh install: Wi-Fi $SSID enabled on both bands, serial not readable, a random password was made: it is shown at login over SSH on a LAN port (ssh root@192.168.1.1) or on the serial console"
 		else
 			logger -t miwrt-wifi-defaults "fresh install: Wi-Fi $SSID enabled on both bands, password is the serial number"
 		fi

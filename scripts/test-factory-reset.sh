@@ -66,6 +66,11 @@ mount() {
 		backing="$MOCK_TARGET_BACKING"
 		MOCK_TARGET_MOUNT="$dest"
 		;;
+	*/volume)
+		[ "${MOCK_FAIL_VOL_MOUNT:-0}" = 0 ] || return 1
+		backing="$MOCK_VOL_BACKING"
+		MOCK_VOL_MOUNT="$dest"
+		;;
 	*) fail "unexpected mount target $dest" ;;
 	esac
 	copy_tree "$backing" "$dest"
@@ -83,6 +88,12 @@ umount() {
 		[ "${MOCK_FAIL_TARGET_UMOUNT:-0}" = 0 ] || return 1
 		copy_tree "$dest" "$MOCK_TARGET_BACKING"
 		clear_dir "$dest"
+		;;
+	"${MOCK_VOL_MOUNT:-__never__}")
+		[ "${MOCK_FAIL_VOL_UMOUNT:-0}" = 0 ] || return 1
+		copy_tree "$dest" "$MOCK_VOL_BACKING"
+		clear_dir "$dest"
+		MOCK_VOL_MOUNT=
 		;;
 	*) fail "unexpected umount target $dest" ;;
 	esac
@@ -252,6 +263,7 @@ target_mounts() { grep -c -- "/target\$" "$MOCK_MOUNTS" || :; }
 
 bfr_log() { echo "$*" >> "$MOCK_CALLS"; }
 bfr_rootfs_data() { printf '%s\n' /dev/ubi0_2; }
+bfr_builtin_volumes() { [ -z "${MOCK_VOL_DEV:-}" ] || printf '%s\n' "$MOCK_VOL_DEV"; }
 bfr_fatal() {
 	MOCK_FATAL=1
 	echo "fatal:$*" >> "$MOCK_CALLS"
@@ -280,11 +292,55 @@ s77_fatal() {
 cp() {
 	local last="" a
 	for a in "$@"; do last="$a"; done
+	cut_here cp "$last"
 	case "${MOCK_FAIL_PREP:-}:$last" in
 	copy_fstab:*.be7000_factory_reset_upper.*.new/etc/config/fstab) return 1 ;;
 	copy_bigoverlay:*.be7000_factory_reset_upper.*.new/etc/config/bigoverlay) return 1 ;;
 	esac
 	command cp "$@"
+}
+
+# A power cut: what the mounted volumes hold at that moment is what the next
+# boot finds. The run that is cut runs in a subshell, which ends here.
+power_cut() {
+	! mounted_now "${MOCK_RD_MOUNT:-}" || copy_tree "$MOCK_RD_MOUNT" "$MOCK_RD_BACKING"
+	! mounted_now "${MOCK_TARGET_MOUNT:-}" || copy_tree "$MOCK_TARGET_MOUNT" "$MOCK_TARGET_BACKING"
+	! mounted_now "${MOCK_VOL_MOUNT:-}" || copy_tree "$MOCK_VOL_MOUNT" "$MOCK_VOL_BACKING"
+	exit 99
+}
+
+# a mount point that was unmounted is an empty directory here
+mounted_now() {
+	[ -n "$1" ] && [ -d "$1" ] && [ -n "$(ls -A "$1")" ]
+}
+
+# $1 mv, mkdir, rm or cp, $2 the path it is about to work on. MOCK_CUT names
+# the step before which the power goes: <rd|vol>_<mv|mkdir|rm|rmhalf>_<upper|work>,
+# or restore (the old settings are gone, fstab is not back yet).
+cut_here() {
+	local op="$1" path="$2" where d
+	[ -n "${MOCK_CUT:-}" ] || return 0
+	case "$path" in
+	*/rootfs_data/upper/etc/config/.fstab.be7000-reset-new)
+		[ "$op:$MOCK_CUT" = cp:restore ] && power_cut
+		return 0 ;;
+	*/rootfs_data/upper|*/rootfs_data/.be7000_factory_reset_old_upper) where=rd d=upper ;;
+	*/rootfs_data/work|*/rootfs_data/.be7000_factory_reset_old_work) where=rd d=work ;;
+	*/volume/upper|*/volume/.be7000_factory_reset_old_upper) where=vol d=upper ;;
+	*/volume/work|*/volume/.be7000_factory_reset_old_work) where=vol d=work ;;
+	*) return 0 ;;
+	esac
+	case "$op:$path" in
+	mkdir:*_old_*|rm:*/upper|rm:*/work) return 0 ;;
+	esac
+	# the first rm only makes sure the name is free
+	[ "$op" != rm ] || [ -e "$path" ] || return 0
+	if [ "$MOCK_CUT" = "${where}_rmhalf_$d" ] && [ "$op" = rm ]; then
+		command rm -rf "$path/etc/shadow" "$path/work/state"
+		power_cut
+	fi
+	[ "$MOCK_CUT" = "${where}_${op}_$d" ] && power_cut
+	return 0
 }
 
 mkdir() {
@@ -293,11 +349,19 @@ mkdir() {
 	case "${MOCK_FAIL_CONTROL:-}:$last" in
 	quarantine_mkdir:*/rootfs_data/upper/etc/config) return 1 ;;
 	esac
+	case "${MOCK_FAIL_TRIM:-}:$last" in
+	rd_mkdir:*/rootfs_data/upper|vol_mkdir:*/volume/upper) return 1 ;;
+	esac
+	[ "$1" = -p ] || cut_here mkdir "$last"
 	command mkdir "$@"
 }
 
 mv() {
 	local src="$1" dst="$2"
+	case "${MOCK_FAIL_TRIM:-}:$src" in
+	rd_mv:*/rootfs_data/work|vol_mv:*/volume/work) return 1 ;;
+	esac
+	cut_here mv "$src"
 	case "${MOCK_FAIL_PREP:-}:$src:$dst" in
 	upper_to_old:*/target/upper:*.be7000_factory_reset_upper.*.old) return 1 ;;
 	work_to_old:*/target/work:*.be7000_factory_reset_work.*.old) return 1 ;;
@@ -323,6 +387,11 @@ rm() {
 	esac
 	for a in "$@"; do
 		case "$a" in */.be7000_factory_reset_done.*) done="$a" ;; esac
+		case "${MOCK_FAIL_TRIM:-}:$a" in
+		rd_rm:*/rootfs_data/.be7000_factory_reset_old_upper|vol_rm:*/volume/.be7000_factory_reset_old_upper)
+			[ ! -e "$a" ] || return 1 ;;
+		esac
+		cut_here rm "$a"
 	done
 	if [ "${MOCK_LEAVE_DONE:-0}" = 1 ] && [ -n "$done" ]; then
 		command rm -rf "$done/config" 2>/dev/null
@@ -365,7 +434,15 @@ setup_run_case() {
 	MOCK_UUID_FROM=1
 	MOCK_UUID_POLLS="$S/uuid-polls"
 	MOCK_SLEEPS=0
+	MOCK_VOL_BACKING="$S/volume-backing"
+	MOCK_VOL_MOUNT=
+	MOCK_VOL_DEV=
+	MOCK_FAIL_VOL_MOUNT=0
+	MOCK_FAIL_VOL_UMOUNT=0
+	MOCK_FAIL_TRIM=
+	MOCK_CUT=
 	BFR_TMP="$S/mounts"
+	BFR_VOL="$S/volume"
 	mkdir -p "$MOCK_RD_BACKING/upper/etc/config" \
 		"$MOCK_RD_BACKING/etc/config" \
 		"$MOCK_TARGET_BACKING/upper/etc/config" \
@@ -373,6 +450,18 @@ setup_run_case() {
 		"$MOCK_TARGET_BACKING/userdisk"
 	printf '%s\n' extroot-active > "$MOCK_RD_BACKING/upper/etc/config/fstab"
 	printf '%s\n' legacy-extroot-active > "$MOCK_RD_BACKING/etc/config/fstab"
+	# rootfs_data as the last update left it: the settings it restored, the
+	# archive they came from, and the state file fstools keeps at the root
+	old_settings "$MOCK_RD_BACKING"
+	printf '%s\n' archive > "$MOCK_RD_BACKING/upper/sysupgrade.tgz"
+	ln -s 2 "$MOCK_RD_BACKING/.fs_state"
+	# the data partition of a router that moved to a disk, shared with stock
+	old_settings "$MOCK_VOL_BACKING"
+	command mkdir -p "$MOCK_VOL_BACKING/sec_cfg" "$MOCK_VOL_BACKING/etc"
+	printf '%s\n' container > "$MOCK_VOL_BACKING/sec_cfg/data.vol"
+	printf '%s\n' stock > "$MOCK_VOL_BACKING/etc/settings"
+	printf '%s\n' migrated > "$MOCK_VOL_BACKING/.bigoverlay_migrated"
+	: > "$MOCK_VOL_BACKING/.be7000_stock_auto_done"
 	printf '%s\n' old-setting > "$MOCK_TARGET_BACKING/upper/etc/config/old"
 	printf '%s\n' old-work > "$MOCK_TARGET_BACKING/work/work/state"
 	printf '%s\n' stock > "$MOCK_TARGET_BACKING/stock-etc/settings"
@@ -387,6 +476,56 @@ setup_run_case() {
 	make_job "$device" "$fstype" "$keep"
 }
 
+# $1 root of a volume: the settings a router in use keeps in upper and work
+old_settings() {
+	command mkdir -p "$1/upper/etc/config" "$1/upper/etc/dropbear" "$1/work/work"
+	printf '%s\n' 'root:$5$OLDHASH:0:0:99999:7:::' > "$1/upper/etc/shadow"
+	printf '%s\n' "option key 'OLD-WIFI-KEY'" > "$1/upper/etc/config/wireless"
+	printf '%s\n' "option password 'OLD-PPPOE-PW'" > "$1/upper/etc/config/network"
+	printf '%s\n' hostkey > "$1/upper/etc/dropbear/dropbear_ed25519_host_key"
+	printf '%s\n' old-work > "$1/work/work/state"
+}
+
+# nothing of the old settings anywhere on the volume
+assert_no_old_settings() {
+	local hit
+	hit=$(grep -rlE 'OLDHASH|OLD-WIFI-KEY|OLD-PPPOE-PW|hostkey|archive|old-work' "$1" 2>/dev/null | head -3) || :
+	[ -z "$hit" ] || fail "$2: old settings are still there: $hit"
+	assert_absent "$1/.be7000_factory_reset_old_upper" "$2: renamed upper"
+	assert_absent "$1/.be7000_factory_reset_old_work" "$2: renamed work"
+}
+
+# the data partition after a reset of the disk: upper and work empty, the
+# rest as it was
+assert_volume_emptied() {
+	local v="$MOCK_VOL_BACKING"
+	assert_no_old_settings "$v" "$1"
+	[ -d "$v/upper" ] && [ -d "$v/work" ] || fail "$1: upper or work is gone from the data partition"
+	assert_eq "$(find "$v/upper" "$v/work" -mindepth 1 -print | wc -l | tr -d '[:space:]')" 0 "$1: entries left in upper and work of the data partition"
+	assert_eq "$(cat "$v/sec_cfg/data.vol")" container "$1: stock container"
+	assert_eq "$(cat "$v/etc/settings")" stock "$1: stock settings"
+	assert_eq "$(cat "$v/.bigoverlay_migrated")" migrated "$1: bigoverlay mark"
+	assert_file "$v/.be7000_stock_auto_done" "$1: stock import mark"
+}
+
+assert_volume_untouched() {
+	local v="$MOCK_VOL_BACKING"
+	assert_eq "$(cat "$v/upper/etc/shadow")" 'root:$5$OLDHASH:0:0:99999:7:::' "$1: data partition upper"
+	assert_eq "$(cat "$v/work/work/state")" old-work "$1: data partition work"
+	assert_eq "$(cat "$v/sec_cfg/data.vol")" container "$1: stock container"
+}
+
+# While a job waits, rootfs_data may be what the router starts from. Its
+# upper is then the old one, whole, or holds nothing old: never a part.
+assert_rd_whole_or_empty() {
+	local u="$MOCK_RD_BACKING/upper"
+	if [ -e "$u/etc/shadow" ] || [ -e "$u/etc/config/wireless" ] || [ -e "$u/etc/dropbear" ]; then
+		[ -e "$u/etc/shadow" ] && [ -e "$u/etc/config/wireless" ] && [ -e "$u/etc/config/network" ] &&
+			[ -e "$u/etc/dropbear/dropbear_ed25519_host_key" ] && [ -e "$u/sysupgrade.tgz" ] ||
+			fail "$1: rootfs_data holds a part of the old settings"
+	fi
+}
+
 assert_extroot_blocked() {
 	local rd="$1"
 	assert_absent "$rd/upper/etc/config/fstab" "pending reset extroot fstab"
@@ -399,6 +538,12 @@ assert_extroot_restored() {
 	assert_file "$rd/upper/etc/config/fstab" "restored rootfs_data fstab"
 	assert_eq "$(cat "$rd/upper/etc/config/fstab")" fstab-kept "restored rootfs_data fstab contents"
 	assert_absent "$rd/etc/config/fstab" "legacy rootfs_data fstab remained active"
+	# and nothing else: the settings the last update restored are gone
+	assert_no_old_settings "$rd" "rootfs_data after the reset"
+	assert_eq "$(find "$rd/upper" -mindepth 1 -print | wc -l | tr -d '[:space:]')" 3 "entries in upper of rootfs_data after the reset"
+	[ -d "$rd/work" ] || fail "work is gone from rootfs_data"
+	assert_eq "$(find "$rd/work" -mindepth 1 -print | wc -l | tr -d '[:space:]')" 0 "entries in work of rootfs_data after the reset"
+	assert_eq "$(readlink "$rd/.fs_state")" 2 "state file of fstools in rootfs_data"
 }
 
 assert_fresh_target() {
@@ -721,6 +866,149 @@ assert_extroot_restored "$MOCK_RD_BACKING"
 assert_absent "$MOCK_RD_BACKING/$BFR_JOB" "partial done pending job"
 done_dir="$MOCK_RD_BACKING/.be7000_factory_reset_done.$TOKEN"
 [ -d "$done_dir" ] || fail "partial completed directory was not retained"
+
+# --- the copies of the old settings outside the fresh overlay ---------------
+
+# The data partition is not the business of a reset of a built-in volume: it
+# is the target itself, or it is gone (spare slot joined).
+setup_run_case trim_internal /dev/ubi1_1 ubifs 0
+MOCK_VOL_DEV=/dev/ubi1_1
+bfr_run
+assert_extroot_restored "$MOCK_RD_BACKING"
+assert_absent "$MOCK_RD_BACKING/$BFR_JOB" "internal target completed job"
+[ -z "${MOCK_VOL_MOUNT:-}" ] || fail "a built-in target had the data partition emptied as well"
+assert_volume_untouched "internal target"
+
+# A reset of a disk empties upper and work of the data partition too, and
+# nothing else on it.
+setup_run_case trim_usb /dev/sda1 ext4 0
+MOCK_VOL_DEV=/dev/ubi1_1
+bfr_run
+assert_fresh_target "$MOCK_TARGET_BACKING"
+assert_extroot_restored "$MOCK_RD_BACKING"
+assert_volume_emptied "disk target"
+assert_absent "$MOCK_RD_BACKING/$BFR_JOB" "disk target completed job"
+grep -F -- '-t ubifs -o rw,noatime /dev/ubi1_1' "$MOCK_MOUNTS" >/dev/null || fail "the data partition was not mounted"
+assert_absent "$BFR_VOL" "mount point of the data partition"
+case "$BFR_VOL/" in "$BFR_TMP"/*) fail "the data partition is mounted below the directory that is removed recursively" ;; esac
+
+# Nothing is mounted or made for a disk whose router has no such volume, or
+# one that never held an overlay.
+setup_run_case trim_usb_no_volume /dev/sda1 ext4 0
+bfr_run
+assert_extroot_restored "$MOCK_RD_BACKING"
+[ -z "${MOCK_VOL_MOUNT:-}" ] || fail "a volume was mounted although there is none"
+setup_run_case trim_usb_plain_volume /dev/sda1 ext4 0
+MOCK_VOL_DEV=/dev/ubi1_1
+rm -rf "$MOCK_VOL_BACKING/upper" "$MOCK_VOL_BACKING/work"
+bfr_run
+assert_absent "$MOCK_RD_BACKING/$BFR_JOB" "plain volume completed job"
+assert_absent "$MOCK_VOL_BACKING/upper" "upper made on a volume that had none"
+assert_absent "$MOCK_VOL_BACKING/work" "work made on a volume that had none"
+assert_eq "$(cat "$MOCK_VOL_BACKING/sec_cfg/data.vol")" container "plain volume stock container"
+
+# A data partition that does not mount does not hold the reset up; it is said.
+setup_run_case trim_usb_volume_unmountable /dev/sda1 ext4 0
+MOCK_VOL_DEV=/dev/ubi1_1
+MOCK_FAIL_VOL_MOUNT=1
+bfr_run
+assert_fresh_target "$MOCK_TARGET_BACKING"
+assert_extroot_restored "$MOCK_RD_BACKING"
+assert_absent "$MOCK_RD_BACKING/$BFR_JOB" "unmountable volume completed job"
+grep -F 'cannot mount /dev/ubi1_1' "$MOCK_CALLS" >/dev/null || fail "an unmountable data partition is not mentioned"
+assert_volume_untouched "unmountable volume"
+
+# One that stays mounted keeps the job, and nothing below it is removed.
+setup_run_case trim_usb_volume_busy /dev/sda1 ext4 0
+MOCK_VOL_DEV=/dev/ubi1_1
+MOCK_FAIL_VOL_UMOUNT=1
+bfr_run
+assert_file "$MOCK_RD_BACKING/$BFR_JOB/token" "busy volume retry job"
+assert_extroot_blocked "$MOCK_RD_BACKING"
+assert_eq "$(cat "$BFR_VOL/sec_cfg/data.vol")" container "stock container on a volume that stayed mounted"
+assert_eq "$(cat "$MOCK_RD_BACKING/$BFR_JOB/why")" write "reason left for a busy volume"
+
+# A step that fails leaves the job and the quarantine; the next boot finishes.
+for point in rd_mv rd_mkdir rd_rm vol_mv vol_mkdir vol_rm; do
+	setup_run_case "trim-fault-$point" /dev/sda1 ext4 0
+	MOCK_VOL_DEV=/dev/ubi1_1
+	MOCK_FAIL_TRIM="$point"
+	bfr_run
+	MOCK_FAIL_TRIM=
+	assert_file "$MOCK_RD_BACKING/$BFR_JOB/token" "$point retry job"
+	assert_extroot_blocked "$MOCK_RD_BACKING"
+	assert_eq "$(cat "$MOCK_RD_BACKING/$BFR_JOB/why")" write "$point reason"
+	assert_rd_whole_or_empty "$point"
+	MOCK_RD_MOUNT=
+	MOCK_TARGET_MOUNT=
+	MOCK_VOL_MOUNT=
+	bfr_run
+	assert_fresh_target "$MOCK_TARGET_BACKING"
+	assert_extroot_restored "$MOCK_RD_BACKING"
+	assert_volume_emptied "$point"
+	assert_absent "$MOCK_RD_BACKING/$BFR_JOB" "$point completed job"
+done
+
+# The power goes before each of the new steps, and half way through each
+# removal. The job is still there, fstab is still kept from mount_root, and
+# rootfs_data never holds a part of the old settings. The next boot finishes
+# the reset, whether the disk is there at once or one boot later.
+next_boot() {
+	clear_dir "$BFR_TMP"
+	rm -rf "$BFR_VOL"
+	MOCK_RD_MOUNT=
+	MOCK_TARGET_MOUNT=
+	MOCK_VOL_MOUNT=
+	MOCK_CUT=
+}
+for where in rd vol; do
+	for step in mv mkdir rm rmhalf; do
+		for d in upper work; do
+			echo "${where}_${step}_$d"
+		done
+	done
+done > "$TMP/cuts"
+echo restore >> "$TMP/cuts"
+for late in 0 1; do
+	while read -r point; do
+		# a boot without the disk in between: once for each kind of step
+		case "$late:$point" in
+		0:*|1:rd_mkdir_upper|1:rd_rmhalf_upper|1:rd_mv_work|1:vol_rmhalf_upper|1:restore) ;;
+		*) continue ;;
+		esac
+		setup_run_case "cut-$late-$point" /dev/sda1 ext4 0
+		MOCK_VOL_DEV=/dev/ubi1_1
+		MOCK_CUT="$point"
+		rc=0
+		(bfr_run) || rc=$?
+		assert_eq "$rc" 99 "$point: the power cut did not happen"
+		next_boot
+		assert_file "$MOCK_RD_BACKING/$BFR_JOB/token" "$point: job after the power cut"
+		assert_absent "$MOCK_RD_BACKING/upper/etc/config/fstab" "$point: fstab in rootfs_data after the power cut"
+		assert_rd_whole_or_empty "$point"
+		assert_eq "$(cat "$MOCK_VOL_BACKING/sec_cfg/data.vol")" container "$point: stock container after the power cut"
+		if [ "$late" = 1 ]; then
+			# this boot the disk is not there: the router starts from rootfs_data
+			MOCK_FAIL_TARGET_MOUNT=1
+			bfr_run
+			MOCK_FAIL_TARGET_MOUNT=0
+			next_boot
+			assert_file "$MOCK_RD_BACKING/$BFR_JOB/token" "$point: job after a boot without the disk"
+			assert_extroot_blocked "$MOCK_RD_BACKING"
+			assert_rd_whole_or_empty "$point, boot without the disk"
+		fi
+		bfr_run
+		assert_fresh_target "$MOCK_TARGET_BACKING"
+		assert_extroot_restored "$MOCK_RD_BACKING"
+		assert_volume_emptied "$point"
+		assert_absent "$MOCK_RD_BACKING/$BFR_JOB" "$point: completed job"
+	done < "$TMP/cuts"
+done
+
+# A cancelled job takes with it what a power cut left of the removal.
+grep -F '.be7000_factory_reset_old_upper' "$ROOT/overlay-files/usr/libexec/be7000-reset" >/dev/null &&
+	grep -F '.be7000_factory_reset_old_work' "$ROOT/overlay-files/usr/libexec/be7000-reset" >/dev/null ||
+	fail "be7000-reset cancel leaves the renamed old settings in rootfs_data"
 
 # The hook filename must sort between storage creation and overlay refresh.
 order=$(printf '%s\n' 77_be7000_slot_storage 78_be7000_factory_reset 78_be7000_overlay_refresh | sort)

@@ -36,15 +36,29 @@ MARK=/etc/.be7000_secure_defaults
 SSID=OpenWrt-BE7000
 # The password is this unit's serial number as printed on its label, without
 # the slash: different on every router and not something the radio gives away.
-# Only a unit whose serial cannot be read falls back to a shared one.
-FALLBACK_KEY=be7000openwrt
+# A unit whose serial cannot be read gets a random one. Nobody knows it, so
+# it is kept in KEYFILE and /etc/profile.d/miwrt-wifi-key.sh shows it to
+# whoever logs in over the LAN port or the serial console, until the network
+# has another password.
+KEYFILE=/etc/miwrt-wifi-key
 
 default_key() {
 	local sn
 	sn="$(fw_printenv -n SN 2>/dev/null | tr -cd 'A-Za-z0-9')"
 	[ -n "$sn" ] || sn="$(strings "/dev/$(grep '"bdata"' /proc/mtd | cut -d: -f1)ro" 2>/dev/null | sed -n 's/^SN=//p' | head -1 | tr -cd 'A-Za-z0-9')"
 	[ "${#sn}" -ge 8 ] && [ "${#sn}" -le 63 ] && { echo "$sn"; return 0; }
-	echo "$FALLBACK_KEY"
+	return 1
+}
+
+# 16 characters, without the ones that are easy to mix up
+random_key() {
+	local k="" i=0
+	while [ ${#k} -lt 16 ] && [ $i -lt 20 ]; do
+		k="$k$(head -c 64 /dev/urandom 2>/dev/null | tr -dc 'a-hjkmnp-z2-9')"
+		i=$((i + 1))
+	done
+	[ ${#k} -ge 16 ] || return 1
+	echo "$k" | cut -c1-16
 }
 
 radio_defaults() {
@@ -85,23 +99,12 @@ boot() {
 			logger -t be7000-wifi-defaults "wireless already configured, left as is"
 			exit 0
 		fi
-		# the networks stock had, taken by be7000-stock-import on this boot
-		if [ -s /etc/be7000-stock-wifi.pending ]; then
-			for r in 0 1; do
-				uci -q get wireless.radio$r >/dev/null || continue
-				uci -q set wireless.radio$r.disabled=0
-				uci -q set wireless.default_radio$r.disabled=0
-			done
-			uci commit wireless
-			if /usr/sbin/be7000-stock-import wifi-pending; then
-				radio_defaults
-				uci commit wireless
-				touch "$MARK"
-				wifi reload
-				exit 0
-			fi
-		fi
-		KEY="$(default_key)"
+		HOW=serial
+		KEY="$(default_key)" || { HOW=random; KEY="$(random_key)"; } || {
+			# the mark is not set: the next boot tries again
+			logger -t be7000-wifi-defaults "fresh install: no password could be made for the default network, Wi-Fi stays off"
+			exit 0
+		}
 		for r in 0 1; do
 			uci -q get wireless.radio$r >/dev/null || continue
 			uci -q set wireless.radio$r.disabled=0
@@ -112,11 +115,20 @@ boot() {
 		done
 		radio_defaults
 		uci commit wireless
+		# The networks stock had, taken by be7000-stock-import on this boot,
+		# go over the default one: each band that had a WPA password gets
+		# its name and password back, a band without keeps the network above.
+		if [ -s /etc/be7000-stock-wifi.pending ] && /usr/sbin/be7000-stock-import wifi-pending; then
+			logger -t be7000-wifi-defaults "fresh install: Wi-Fi taken from the stock settings"
+		fi
 		touch "$MARK"
-		if [ "$KEY" = "$FALLBACK_KEY" ]; then
-			logger -t be7000-wifi-defaults "fresh install: Wi-Fi $SSID enabled on both bands, serial not readable, shared default password in use: change it"
+		if ! uci -q show wireless | grep -qF ".key='$KEY'"; then
+			:
+		elif [ "$HOW" = random ]; then
+			( umask 077; echo "$KEY" > "$KEYFILE" )
+			logger -t be7000-wifi-defaults "fresh install: Wi-Fi $SSID enabled, serial not readable, a random password was made: it is shown at login over SSH on a LAN port (ssh root@192.168.1.1) or on the serial console"
 		else
-			logger -t be7000-wifi-defaults "fresh install: Wi-Fi $SSID enabled on both bands, password is the serial number without the slash"
+			logger -t be7000-wifi-defaults "fresh install: Wi-Fi $SSID enabled, password is the serial number without the slash"
 		fi
 		wifi reload
 	) </dev/null >/dev/null 2>&1 &

@@ -31,9 +31,22 @@ be7000_uci_without_secrets() {
 	}'
 }
 
-# passwords and keys handed to a program on its command line
-be7000_ps_without_secrets() {
-	sed -E 's/(Authorization:|hexkey:|-K |pass(word|wd|phrase)?[=: ]).*/\1 <removed>/'
+# Passwords, keys and logins a program was given on its command line, or
+# wrote into the system log. The line is cut where one starts:
+#   - the forms known by name (the first expression);
+#   - name=value and name: value where the name speaks of a secret, and an
+#     option of such a name with its value behind a space (--authkey x);
+#   - the login in front of the host of an address (scheme://login@host);
+#   - any run of 40 or more letters, digits and + = _ -, which is a key, a
+#     token or a checksum and never a word.
+# Rather a harmless value too many than a secret in a log people post.
+be7000_lines_without_secrets() {
+	sed -E \
+		-e 's/(Authorization:|Bearer |hexkey:|-K | user |pass(word|wd|phrase)?[=: ]).*/\1 <removed>/' \
+		-e 's/((pass|pwd|key|token|secret|auth|psk|cred|login|user)[a-z0-9_-]*[=:]).*/\1 <removed>/I' \
+		-e 's/((^|[[:space:]])--?[a-z0-9_-]*(pass|pwd|key|token|secret|auth|psk|cred|login|user)[a-z0-9_-]*[[:space:]]).*/\1 <removed>/I' \
+		-e 's#://[^/@[:space:]]+@#://<removed>@#g' \
+		-e 's/[A-Za-z0-9+=_-]{40,}/<removed>/g'
 }
 
 be7000_bootlog_state() {
@@ -84,12 +97,13 @@ be7000_bootlog_state() {
 	echo "=== gpio ==="
 	cat /sys/kernel/debug/gpio 2>/dev/null | grep -E 'gpio(6|7)[^0-9]|wifi'
 	echo "=== ps ==="
-	ps w 2>/dev/null | be7000_ps_without_secrets
+	ps w 2>/dev/null | be7000_lines_without_secrets
 	echo "=== services ==="
 	ls /etc/rc.d/ 2>/dev/null | tr '\n' ' '; echo
-	logread 2>/dev/null | grep -E 'bigoverlay|romsync|be7000-|wifi-defaults|bootconfirm|AP-ENABLED|AP-DISABLED|debug' | tail -n 40
+	logread 2>/dev/null | grep -E 'bigoverlay|romsync|be7000-|wifi-defaults|bootconfirm|AP-ENABLED|AP-DISABLED|debug' | tail -n 40 |
+		be7000_lines_without_secrets
 	echo "=== logread ==="
-	logread 2>/dev/null | tail -n 600
+	logread 2>/dev/null | tail -n 600 | be7000_lines_without_secrets
 }
 
 # The copy taken in preinit, before the overlay is mounted, carries dmesg

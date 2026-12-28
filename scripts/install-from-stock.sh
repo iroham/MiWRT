@@ -41,6 +41,13 @@ done
 echo "stock runs from: $CUR   ->   writing OpenWrt into: $TARGET (/dev/$MTD), next boot slot: $SLOT"
 ubiformat "/dev/$MTD" -y -f "$IMG"
 
+# MiWRT takes the settings of stock once and leaves a mark beside them
+# (be7000-stock-import). Installing again from stock is a new start: take the
+# mark away, where stock has that volume mounted.
+for m in $(awk '$3 == "ubifs" { print $2 }' /proc/mounts); do
+	if [ -f "$m/.be7000_stock_auto_done" ]; then rm -f "$m/.be7000_stock_auto_done" || true; fi
+done
+
 # Hand the new slot to the bootloader the same way a stock OTA does.
 #
 # Decoded from the stock U-Boot (cmd_bootmiwifi.c), which is worth knowing

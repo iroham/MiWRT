@@ -12,10 +12,24 @@
 # that was replaced or formatted again has another UUID and no token, so it
 # is never the target. The wait is spent only while a job is pending.
 #
+# The fresh overlay is not all a reset has to leave behind. The slot's own
+# rootfs_data holds the settings as the last update restored them: the first
+# boot after an update runs on it before /overlay moves away, and nothing
+# removes that copy. A router on a USB disk has a second one, on the data
+# partition, from the day it moved to the disk. Both would hand the password
+# hash, the Wi-Fi, provider and VPN keys to the next owner, and rootfs_data is
+# also what the router starts from when the external volume does not mount.
+# So once the fresh overlay verifies, upper and work of rootfs_data, and with
+# a disk as target those of the data partition, are emptied too, before the
+# job counts as done: a power cut repeats it on the next boot.
+#
 # When the reset cannot finish, the reason goes into the job as one word
 # (file "why") for the Storage page, and the job stays for the next boot.
 
 BFR_TMP=/tmp/be7000-factory-reset
+# Never below BFR_TMP, which is removed with everything in it: a volume that
+# could not be unmounted here would lose what stock keeps on it.
+BFR_VOL=/tmp/be7000-factory-reset-volume
 BFR_JOB=.be7000_factory_reset
 BFR_MARK=.be7000_factory_reset_token
 BFR_WAIT=15
@@ -314,6 +328,67 @@ bfr_cleanup_target() {
 	return 0
 }
 
+# Empty upper and work of the mounted volume $1, which is not /overlay on this
+# boot. Each is renamed out of the way before it is removed, so a power cut
+# leaves the old one or an empty one and never a half: a router that has to
+# start from rootfs_data meanwhile comes up with plain defaults, not with a
+# part of its old settings. A renamed directory left by a cut is removed by
+# the next run. Whatever else is at the root of the volume stays: stock's
+# files on the data partition, marks, the reset job in rootfs_data. A
+# directory that is not there is not made.
+bfr_empty_pair() {
+	local v="$1" d old n
+	for d in upper work; do
+		old="$v/.be7000_factory_reset_old_$d"
+		[ -e "$v/$d" ] || [ -L "$v/$d" ] || [ -e "$old" ] || [ -L "$old" ] || continue
+		rm -rf "$old" || return 1
+		[ ! -e "$old" ] && [ ! -L "$old" ] || return 1
+		if [ -e "$v/$d" ] || [ -L "$v/$d" ]; then
+			mv "$v/$d" "$old" || return 1
+		fi
+		mkdir "$v/$d" || return 1
+		chmod 0755 "$v/$d" 2>/dev/null
+		rm -rf "$old" || return 1
+		[ ! -e "$old" ] && [ ! -L "$old" ] || return 1
+		n=$(find "$v/$d" -mindepth 1 -print 2>/dev/null | wc -l | tr -d '[:space:]')
+		[ "$n" = 0 ] || return 1
+	done
+	sync
+	return 0
+}
+
+# The built-in volumes that carry settings beside rootfs_data: the data
+# partition, or the spare slot joined to it.
+bfr_builtin_volumes() {
+	local n
+	for n in /sys/class/ubi/ubi*_*/name; do
+		[ -e "$n" ] || continue
+		case "$(cat "$n")" in
+		cfg|be7000_storage) echo "/dev/$(basename "$(dirname "$n")")" ;;
+		esac
+	done
+}
+
+# With a disk as the target: empty upper and work of those volumes. One that
+# does not mount is left as it is, and said; one that mounts has to come out
+# empty, else the job stays.
+bfr_empty_builtin() {
+	local dev rc=0
+	for dev in $(bfr_builtin_volumes); do
+		bfr_device_valid "$dev" || continue
+		mkdir -p "$BFR_VOL" || return 1
+		if ! mount -t ubifs -o rw,noatime "$dev" "$BFR_VOL" 2>/dev/null; then
+			bfr_log "cannot mount $dev, the settings it held before the disk stay on it"
+			continue
+		fi
+		bfr_empty_pair "$BFR_VOL" || rc=1
+		umount "$BFR_VOL" || return 1
+		[ "$rc" = 0 ] || return 1
+	done
+	rmdir "$BFR_VOL" 2>/dev/null
+	return 0
+}
+
 bfr_run() {
 	local rd job version device fstype token keep prepared marker ready done uuid
 	local rdmnt="$BFR_TMP/rootfs_data" target="$BFR_TMP/target"
@@ -410,6 +485,20 @@ bfr_run() {
 			return 0
 		}
 	fi
+	# The fresh overlay is in place. Now the copies of the old settings
+	# outside it; fstab goes back into the emptied rootfs_data right after.
+	if ! bfr_empty_pair "$rdmnt"; then
+		bfr_leave_retry "$target" "$rdmnt" "could not clear the old settings in rootfs_data, reset job left for retry" write
+		return 0
+	fi
+	case "$device" in
+	/dev/ubi*|ubi[0-9]*:*) ;;
+	*)
+		if ! bfr_empty_builtin; then
+			bfr_leave_retry "$target" "$rdmnt" "could not clear the old settings on the data partition, reset job left for retry" write
+			return 0
+		fi ;;
+	esac
 	if ! bfr_restore_extroot "$rdmnt" "$job"; then
 		bfr_leave_retry "$target" "$rdmnt" "cannot restore extroot configuration, reset job kept" internal
 		return 0

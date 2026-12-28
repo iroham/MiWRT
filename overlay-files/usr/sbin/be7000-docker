@@ -10,6 +10,7 @@
 #   be7000-docker status
 #   be7000-docker setup [--data-root /mnt/sda1/docker] [--yes]
 #   be7000-docker firewall [--check]
+#   be7000-docker wan-rule       the rule that keeps the internet out, once
 #   be7000-docker portainer [--yes]
 
 set -e
@@ -100,6 +101,19 @@ suggest_data_root() {
 # cannot reach a published port such as the qBittorrent web interface.
 FW_WAN_SECTION=be7000_docker_wan
 FW_LAN_SECTION=be7000_docker_lan
+# Nothing above lets the internet in. But Docker translates the published
+# ports of its containers itself, on every interface, and fw4 accepts any
+# translated connection that comes in from wan as soon as one port forward
+# exists there ("ct status dnat accept" in forward_wan, meant for fw4's own
+# forwards). An unrelated port forward would so put every published port on
+# the internet. This rule stands in the same chain before that line.
+#
+# It is an ordinary traffic rule with a name: who wants a container reachable
+# from the internet switches it off in LuCI (Network, Firewall, Traffic
+# Rules) or puts an accept rule above it. It is made once. The note in
+# dockerd's settings says so, and a rule that was deleted is not made again.
+FW_BLOCK_SECTION=be7000_docker_wan_in
+FW_BLOCK_NOTE=dockerd.globals.be7000_wan_rule
 
 # a forwarding from zone $1 to zone $2, whoever created it
 fw_has_forwarding() {
@@ -161,6 +175,38 @@ fw_ok() {
 	fw_docker_zone_exists && fw_has_device && fw_has_forwarding docker "$wan" && fw_has_forwarding lan docker
 }
 
+# $1 the wan zone. Answers 0 when the rule was added now. The rule is saved
+# before the note, so a power cut cannot leave the note without the rule.
+fw_block_wan() {
+	local added=1
+	[ "$(uci -q get "$FW_BLOCK_NOTE")" = 1 ] && return 1
+	if ! uci -q get "firewall.$FW_BLOCK_SECTION" >/dev/null; then
+		uci -q set "firewall.$FW_BLOCK_SECTION=rule"
+		uci -q set "firewall.$FW_BLOCK_SECTION.name=Docker-no-access-from-$1"
+		uci -q set "firewall.$FW_BLOCK_SECTION.src=$1"
+		uci -q set "firewall.$FW_BLOCK_SECTION.dest=docker"
+		uci -q set "firewall.$FW_BLOCK_SECTION.proto=all"
+		uci -q set "firewall.$FW_BLOCK_SECTION.target=REJECT"
+		uci -q commit firewall
+		added=0
+	fi
+	uci -q set "$FW_BLOCK_NOTE=1" && uci -q commit dockerd || true
+	return $added
+}
+
+# For a router that set Docker up before the rule existed: add it, once
+# (/etc/uci-defaults/98-be7000-docker-wan). Nothing happens without Docker's
+# zone, and the firewall is not reloaded: at first boot it has not started.
+cmd_wan_rule() {
+	local wan
+	fw_docker_zone_exists || return 0
+	wan="$(fw_wan_zone)" || return 0
+	if fw_block_wan "$wan"; then
+		logger -t be7000-docker "firewall: rule Docker-no-access-from-$wan added, published ports of containers stay closed to the internet"
+	fi
+	return 0
+}
+
 cmd_firewall() {
 	local check="$1" wan restart=0
 
@@ -196,6 +242,7 @@ cmd_firewall() {
 		uci -q set "firewall.$FW_LAN_SECTION.src=lan"
 		uci -q set "firewall.$FW_LAN_SECTION.dest=docker"
 	fi
+	fw_block_wan "$wan" || true
 	uci -q commit firewall
 	/etc/init.d/firewall reload >/dev/null 2>&1 || true
 	# br_netfilter comes with Docker and switches these on, see
@@ -204,6 +251,7 @@ cmd_firewall() {
 	if [ "$restart" = 1 ]; then trap - EXIT; /etc/init.d/dockerd start; fi
 
 	t "Файрвол настроен. Контейнеры выходят в интернет через $wan, а из локальной сети открываются опубликованные порты." "Firewall is set. Containers reach the internet through $wan, and published ports open from the local network." "防火墙已设置。容器通过 $wan 访问互联网，局域网可以访问已发布的端口。"
+	t "Из интернета опубликованные порты закрыты правилом Docker-no-access-from-$wan (Сеть, Межсетевой экран, Правила для трафика). Чтобы открыть контейнер наружу, выключите его или поставьте выше своё разрешающее правило." "From the internet the published ports are closed by the rule Docker-no-access-from-$wan (Network, Firewall, Traffic Rules). To open a container to the outside, switch it off or put your own accept rule above it." "来自互联网的访问由规则 Docker-no-access-from-$wan 拦截（网络, 防火墙, 通信规则）。如需从外网访问某个容器，请停用该规则，或在它上方添加自己的允许规则。"
 }
 
 cmd_status() {
@@ -357,8 +405,9 @@ status)    cmd_status ;;
 setup)     cmd_setup "$DR" "$YES" ;;
 portainer) cmd_portainer "$YES" ;;
 firewall)  cmd_firewall "$CHECK" ;;
+wan-rule)  cmd_wan_rule ;;
 *)
-	echo "usage: be7000-docker {status|setup [--data-root PATH] [--yes]|portainer [--yes]|firewall [--check]|diag}"
+	echo "usage: be7000-docker {status|setup [--data-root PATH] [--yes]|portainer [--yes]|firewall [--check]|wan-rule|diag}"
 	exit 1
 	;;
 esac

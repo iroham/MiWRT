@@ -152,6 +152,10 @@ switch_reboot() {
 	# planned, the tries counter above keeps it from looping
 	. /lib/functions/be7000-bootcount.sh && be7000_bootcount_clear
 	logger -t bigoverlay "$why, rebooting to switch /overlay over"
+	# The scripts after this one still run while the reboot is on its way.
+	# be7000-stock-import must not take the stock settings into the overlay
+	# that is being left: it does that once, and the once would be spent.
+	: > /tmp/be7000-overlay-switch
 	sync
 	reboot
 }

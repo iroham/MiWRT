@@ -39,6 +39,7 @@ take overlay-files/etc/miwrt/blocked.nft                 etc/miwrt/blocked.nft
 take overlay-files/etc/uci-defaults/94_be7000_hostname   etc/uci-defaults/94_miwrt_hostname
 take overlay-files/etc/uci-defaults/96-miwrt-app         etc/uci-defaults/96-miwrt-app
 take overlay-files/etc/uci-defaults/97-miwrt-sqm         etc/uci-defaults/97-miwrt-sqm
+take overlay-files/etc/profile.d/miwrt-wifi-key.sh       etc/profile.d/miwrt-wifi-key.sh
 take overlay-files/lib/upgrade/keep.d/miwrt              lib/upgrade/keep.d/miwrt
 # the user's packages come back after an update
 take overlay-files/lib/upgrade/miwrt-packages.sh         lib/upgrade/miwrt-packages.sh

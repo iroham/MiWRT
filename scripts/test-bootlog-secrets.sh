@@ -56,9 +56,58 @@ done
 grep -q "option key <removed>" "$T/out" || fail "it does not show that there is a key"
 [ "$(grep -c "^config " "$T/out")" = 3 ] || fail "sections are missing"
 
-printf '%s\n' "1 root 1 S uclient-fetch --header=Authorization: Basic SECRET http://x" "2 root 1 S openssl enc -K SECRET -iv 0" \
-	"3 root 1 S openssl dgst -macopt hexkey:SECRET" "4 root 1 S pppd user x password SECRET" "5 root 1 S /usr/sbin/dnsmasq -C /var/etc/dnsmasq.conf" |
-	be7000_ps_without_secrets > "$T/ps"
+cat > "$T/psin" <<'W'
+    1 root      1 S    uclient-fetch --header=Authorization: Basic SECRET http://x
+    2 root      1 S    openssl enc -K SECRET -iv 0
+    3 root      1 S    openssl dgst -macopt hexkey:SECRET
+    4 root      1 S    pppd nodetach user SECRET@isp password SECRET
+    5 root      1 S    /usr/sbin/dnsmasq -C /var/etc/dnsmasq.conf -k -x /var/run/dnsmasq/dnsmasq.pid
+    6 root      1 S    tailscale up --authkey=tskey-SECRET
+    7 root      1 S    tailscale up --auth-key tskey-SECRET --accept-dns=false
+    8 root      1 S    openconnect --token-secret=SECRET vpn.example
+    9 root      1 S    curl -H Authorization: Bearer SECRET https://x
+   10 root      1 S    curl -s https://name:SECRET@host.example/list
+   11 root      1 S    wget https://host.example/get?token=SECRET&x=1
+   12 root      1 S    wget https://host.example/hook/0123456789abcdef0123456789abcdef0123SECRET
+   13 root      1 S    mosquitto_pub -u name -P x --psk SECRET
+   14 root      1 S    prog --client-secret SECRET
+   15 root      1 S    prog -apikey SECRET
+   16 root      1 S    prog API_KEY=SECRET run
+   17 root      1 S    prog --Password=SECRET
+   18 root      1 S    /usr/sbin/hostapd -s -g /var/run/hostapd/global
+   19 root      1 S    /sbin/udhcpc -p /var/run/udhcpc-wan.pid -s /lib/netifd/dhcp.script -f -t 0 -i wan
+   20 root      1 S    /usr/sbin/odhcpd
+W
+be7000_lines_without_secrets < "$T/psin" > "$T/ps"
 grep SECRET "$T/ps" && fail "a secret is in the list of programs"
-grep -q "dnsmasq -C /var/etc" "$T/ps" || fail "the list of programs is damaged"
+for k in "dnsmasq -C /var/etc/dnsmasq.conf -k -x /var/run/dnsmasq/dnsmasq.pid" "hostapd -s -g /var/run/hostapd/global" \
+	"udhcpc -p /var/run/udhcpc-wan.pid -s /lib/netifd/dhcp.script -f -t 0 -i wan" "/usr/sbin/odhcpd" "tailscale up" \
+	"openconnect" "@host.example/list" "mosquitto_pub"; do
+	grep -qF -- "$k" "$T/ps" || fail "the list of programs is damaged: $k"
+done
+[ "$(wc -l < "$T/ps")" = 20 ] || fail "lines of the list of programs are lost"
+
+# the system log goes through the same filter, and keeps what a fault is found with
+cat > "$T/login" <<'W'
+Sat Dec 26 10:00:01 2026 daemon.info tailscaled[900]: logged in with authkey=tskey-SECRET
+Sat Dec 26 10:00:02 2026 daemon.err uclient-fetch[901]: cannot fetch https://name:SECRET@host.example/x
+Sat Dec 26 10:00:03 2026 user.notice prog: started with --token SECRET
+Sat Dec 26 10:00:04 2026 daemon.notice prog: session 0123456789abcdef0123456789abcdef0123456789SECRET opened
+Sat Dec 26 10:00:05 2026 daemon.info hostapd: phy0-ap0: STA 02:00:00:00:00:01 IEEE 802.11: authenticated
+Sat Dec 26 10:00:06 2026 daemon.info hostapd: phy0-ap0: STA 02:00:00:00:00:01 WPA: pairwise key handshake completed (RSN)
+Sat Dec 26 10:00:07 2026 daemon.info dnsmasq-dhcp[1]: DHCPACK(br-lan) 192.168.1.20 02:00:00:00:00:01 phone
+Sat Dec 26 10:00:08 2026 kern.info kernel: [   12.345678] br-lan: port 1(lan1) entered forwarding state
+Sat Dec 26 10:00:09 2026 user.notice bigoverlay: settings partition is ready, rebooting to switch /overlay over
+Sat Dec 26 10:00:10 2026 daemon.notice netifd: Interface 'wan' is now up
+Sat Dec 26 10:00:11 2026 authpriv.info dropbear[950]: Child connection from 192.168.1.20:50000
+W
+be7000_lines_without_secrets < "$T/login" > "$T/log"
+grep SECRET "$T/log" && fail "a secret is in the system log part"
+tail -n 7 "$T/login" > "$T/want"; tail -n 7 "$T/log" > "$T/got"
+cmp -s "$T/want" "$T/got" || fail "ordinary log lines were changed: $(grep -vxFf "$T/want" "$T/got" | head -3)"
+[ "$(wc -l < "$T/log")" = 11 ] || fail "log lines are lost"
+# both places the log is copied from use it
+[ "$(grep -c 'logread .*|' "$ROOT/overlay-files/lib/functions/be7000-bootlog.sh")" = 2 ] || fail "test setup: the log copies moved"
+n=$(awk '/logread 2>\/dev\/null/ { on = 1 } on && /be7000_lines_without_secrets/ { c++; on = 0 } END { print c + 0 }' "$ROOT/overlay-files/lib/functions/be7000-bootlog.sh")
+[ "$n" = 2 ] || fail "a copy of the system log is written unfiltered"
 echo "boot log without secrets: OK"

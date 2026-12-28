@@ -57,7 +57,9 @@ return view.extend({
 	slotCard: function(st, slot) {
 		var run = (st.current == slot);
 		var boots = (String(st.last_success) == String(slot));
-		var what = E('div', { 'class': 'bs-what' }, run ? (st['this'] || '') : _('Содержимое не проверялось.'));
+		// values read from the flash or from an uploaded file go in as text nodes:
+		// a bare string child would be parsed as HTML
+		var what = E('div', { 'class': 'bs-what' }, [ run ? (st['this'] || '') : _('Содержимое не проверялось.') ]);
 		var act = E('div', { 'class': 'bs-act' });
 
 		if (!run) {
@@ -108,7 +110,7 @@ return view.extend({
 			];
 		else
 			back = [
-				E('p', {}, _('Роутер загрузит %s из слота %d, и эта прошивка станет основной.').format(info.version || _('прошивку'), slot)),
+				E('p', {}, [ _('Роутер загрузит %s из слота %d, и эта прошивка станет основной.').format(info.version || _('прошивку'), slot) ]),
 				E('p', {}, _('Вернуться можно на этой же странице той прошивки.'))
 			];
 
@@ -229,7 +231,7 @@ return view.extend({
 				var name = b.file.replace(/^.*\//, '');
 				body.appendChild(E('div', { 'class': 'bs-bk' }, [
 					E('div', {}, [ E('strong', {}, name), ' ', '(%s МБ)'.format(this.mb(b.size / 1024)) ]),
-					E('div', { 'class': 'bs-mtd' }, '%s %s %s'.format((KIND[b.kind] || KIND.unknown)(), b.version || '', b.date || '')),
+					E('div', { 'class': 'bs-mtd' }, [ '%s %s %s'.format((KIND[b.kind] || KIND.unknown)(), b.version || '', b.date || '') ]),
 					E('div', { 'class': 'bs-row' }, [
 						E('button', { 'class': 'cbi-button', 'click': ui.createHandlerFn(this, 'download', b.file) }, _('Скачать копию')),
 						E('button', { 'class': 'cbi-button', 'click': ui.createHandlerFn(this, 'download', b.file + '.meta') }, _('Скачать .meta')),
@@ -269,7 +271,7 @@ return view.extend({
 			URL.revokeObjectURL(a.href);
 			a.remove();
 		}).catch(function(e) {
-			ui.addNotification(null, E('p', {}, _('Не удалось скачать: %s').format(e.message || e)), 'error');
+			ui.addNotification(null, E('p', {}, [ _('Не удалось скачать: %s').format(e.message || e) ]), 'error');
 		});
 	},
 
@@ -372,7 +374,7 @@ return view.extend({
 
 	jobFailed: function(title, why, log) {
 		ui.showModal(title, [
-			E('p', {}, _('Не получилось: %s').format(why)),
+			E('p', {}, [ _('Не получилось: %s').format(why) ]),
 			log ? E('pre', {}, [ log ]) : '',
 			E('div', { 'class': 'right' }, E('button', { 'class': 'cbi-button', 'click': function() { ui.hideModal(); window.location.reload(); } }, _('Закрыть')))
 		]);

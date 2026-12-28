@@ -23,6 +23,16 @@
 # number, for tests on a copy.
 
 STAMP=/etc/.be7000_stock_imported
+AUTO_DONE=/etc/.be7000_stock_auto_done
+# The same word as AUTO_DONE, kept beside the stock settings and so outside
+# upper/: a factory reset empties upper/, and without this the next boot
+# would look like a fresh install and take the old Wi-Fi and provider
+# passwords again.
+VOLMARK=.be7000_stock_auto_done
+# bigoverlay is about to reboot onto another /overlay
+SWITCHING=/tmp/be7000-overlay-switch
+# set by be7000-wifi-defaults on the first boot and kept across upgrades
+SECURE=/etc/.be7000_secure_defaults
 PENDING=/etc/be7000-stock-wifi.pending
 BACKUP=/etc/be7000-stock-import-backup.tar.gz
 WORK=/tmp/be7000-stock
@@ -113,6 +123,50 @@ open_stock() {
 
 sget() { uci -q -c "$C" get "$1"; }
 
+# Stock's settings are text somebody else wrote. A value is only ever copied:
+# the files of key=value lines below are read with val, never run by the
+# shell, and a value with a line break or another control character in it
+# stops the import (collect names it in a line "bad=").
+plain() { [ "$(printf '%s' "$1" | tr -d '\001-\037\177')" = "$1" ]; }
+
+# a stock option, for collect
+sval() {
+	local v
+	v="$(sget "$1")"
+	plain "$v" || { echo "bad=$1" >&3; return 0; }
+	printf '%s\n' "$v"
+}
+
+# $1 file of key=value lines, $2 key: what stands behind the first "="
+val() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
+
+# The same for a file an older version left behind, which held each value in
+# single quotes for the shell ($3 = 1): the quotes come off as text.
+wval() {
+	if [ "${3:-0}" = 1 ]; then
+		val "$1" "$2" | sed "s/^'//; s/'\$//; s/'\\\\''/'/g"
+	else
+		val "$1" "$2"
+	fi
+}
+
+# A password WPA takes: 8 to 63 characters, or 64 hex digits.
+wpa_key_ok() {
+	[ ${#1} -ge 8 ] && [ ${#1} -le 63 ] && return 0
+	[ ${#1} = 64 ] || return 1
+	case "$1" in *[!0-9A-Fa-f]*) return 1 ;; esac
+	return 0
+}
+
+# What the first boot may take by itself, when nobody has looked at it yet:
+# a network with WPA and a password WPA takes. An open one would let anyone
+# in range reach a router whose root has no password; such a band keeps the
+# protected network of be7000-wifi-defaults. $1 encryption, $2 key
+wifi_safe() {
+	case "$1" in psk|psk2|psk-mixed|sae|sae-mixed) ;; *) return 1 ;; esac
+	wpa_key_ok "$2"
+}
+
 # stock encryption names to OpenWrt ones
 enc_map() {
 	case "$1" in
@@ -140,33 +194,44 @@ stock_iface() {
 # key=value lines of what would be taken; secrets only when $1 = full
 collect() {
 	local full=$1 b s v mode proto
-	mode="$(sget xiaoqiang.common.NETMODE)"
+	{
+	mode="$(sval xiaoqiang.common.NETMODE)"
 	echo "netmode=${mode:-router}"
 	for b in 2G 5G; do
 		s="$(stock_iface $b)" || continue
 		[ "$(sget wireless.$s.disabled)" = 1 ] && echo "wifi_${b}_disabled=1"
-		echo "wifi_${b}_ssid=$(sget wireless.$s.ssid)"
-		echo "wifi_${b}_encryption=$(enc_map "$(sget wireless.$s.encryption)")"
-		echo "wifi_${b}_hidden=$(sget wireless.$s.hidden)"
-		v="$(sget wireless.$s.key)"
+		echo "wifi_${b}_ssid=$(sval wireless.$s.ssid)"
+		echo "wifi_${b}_encryption=$(enc_map "$(sval wireless.$s.encryption)")"
+		echo "wifi_${b}_hidden=$(sval wireless.$s.hidden)"
+		v="$(sval wireless.$s.key)"
 		[ $full = full ] && echo "wifi_${b}_key=$v" || echo "wifi_${b}_key=$([ -n "$v" ] && echo set)"
 	done
-	proto="$(sget network.wan.proto)"
+	proto="$(sval network.wan.proto)"
 	echo "wan_proto=${proto:-dhcp}"
 	case "$proto" in
 	pppoe)
-		echo "wan_username=$(sget network.wan.username)"
-		v="$(sget network.wan.password)"
+		echo "wan_username=$(sval network.wan.username)"
+		v="$(sval network.wan.password)"
 		[ $full = full ] && echo "wan_password=$v" || echo "wan_password=$([ -n "$v" ] && echo set)"
-		v="$(sget network.wan.mtu)"; [ -n "$v" ] && echo "wan_mtu=$v"
+		v="$(sval network.wan.mtu)"; [ -n "$v" ] && echo "wan_mtu=$v"
 		;;
 	static)
-		for v in ipaddr netmask gateway; do echo "wan_$v=$(sget network.wan.$v)"; done
-		echo "wan_dns=$(sget network.wan.dns)"
+		for v in ipaddr netmask gateway; do echo "wan_$v=$(sval network.wan.$v)"; done
+		echo "wan_dns=$(sval network.wan.dns)"
 		;;
 	esac
-	echo "lan_ipaddr=$(sget network.lan.ipaddr)"
-	echo "lan_netmask=$(sget network.lan.netmask)"
+	echo "lan_ipaddr=$(sval network.lan.ipaddr)"
+	echo "lan_netmask=$(sval network.lan.netmask)"
+	} 3>&1
+}
+
+# stop when collect met a value that is not plain text. $1 its output
+refuse_bad() {
+	local bad
+	bad="$(val "$1" bad)"
+	[ -z "$bad" ] && return 0
+	rm -f "$1"
+	die "the stock settings hold a line break or another control character in $bad; nothing taken"
 }
 
 json_preview() {
@@ -185,29 +250,37 @@ ap_ifaces() {
 	done
 }
 
+# $1 file of values, $2 auto: only what wifi_safe lets through,
+# $3 1: a file of the older, quoted kind (see wval)
 apply_wifi() {
-	local f=$1 b band s v enc
-	. $f
+	local f=$1 how=${2:-manual} old=${3:-0} b band s ssid key enc
 	for b in 2G 5G; do
-		eval "v=\$wifi_${b}_ssid"
-		[ -n "$v" ] || continue
+		ssid="$(wval $f wifi_${b}_ssid $old)"
+		[ -n "$ssid" ] || continue
 		[ $b = 2G ] && band=2g || band=5g
-		eval "enc=\$wifi_${b}_encryption"
+		enc="$(wval $f wifi_${b}_encryption $old)"
+		key="$(wval $f wifi_${b}_key $old)"
+		plain "$ssid" && plain "$key" || continue
+		case "$enc" in none|psk|psk2|psk-mixed|sae|sae-mixed) ;; *) continue ;; esac
+		if [ $how = auto ] && ! wifi_safe "$enc" "$key"; then
+			logger -t be7000-stock-import "the $band network of stock has no WPA password of 8 to 63 characters: not taken by itself, the default network with a password stays on that band"
+			continue
+		fi
 		for s in $(ap_ifaces $band); do
-			uci set wireless.$s.ssid="$v"
-			eval "uci set wireless.$s.key=\"\$wifi_${b}_key\""
+			uci set wireless.$s.ssid="$ssid"
+			uci set wireless.$s.key="$key"
 			# an MLO network stays WPA3, which it has to be
 			[ "$(uci -q get wireless.$s.mlo)" = 1 ] || uci set wireless.$s.encryption="$enc"
-			eval "[ \"\$wifi_${b}_hidden\" = 1 ] && uci set wireless.$s.hidden=1 || uci -q delete wireless.$s.hidden"
-			eval "[ \"\$wifi_${b}_disabled\" = 1 ] && uci set wireless.$s.disabled=1 || uci -q delete wireless.$s.disabled"
+			[ "$(wval $f wifi_${b}_hidden $old)" = 1 ] && uci set wireless.$s.hidden=1 || uci -q delete wireless.$s.hidden
+			[ "$(wval $f wifi_${b}_disabled $old)" = 1 ] && uci set wireless.$s.disabled=1 || uci -q delete wireless.$s.disabled
 		done
 	done
 	uci commit wireless
 }
 
 apply_net() {
-	local f=$1 v
-	. $f
+	local f=$1 v wan_proto
+	wan_proto="$(val $f wan_proto)"
 	# options of the previous protocol would confuse netifd
 	case "$wan_proto" in
 	pppoe|static|dhcp)
@@ -218,37 +291,49 @@ apply_net() {
 	case "$wan_proto" in
 	pppoe)
 		uci set network.wan.proto=pppoe
-		uci set network.wan.username="$wan_username"
-		uci set network.wan.password="$wan_password"
-		[ -n "$wan_mtu" ] && uci set network.wan.mtu="$wan_mtu"
+		uci set network.wan.username="$(val $f wan_username)"
+		uci set network.wan.password="$(val $f wan_password)"
+		v="$(val $f wan_mtu)"
+		[ -n "$v" ] && uci set network.wan.mtu="$v"
 		;;
 	static)
 		uci set network.wan.proto=static
-		uci set network.wan.ipaddr="$wan_ipaddr"
-		uci set network.wan.netmask="$wan_netmask"
-		uci set network.wan.gateway="$wan_gateway"
-		for v in $wan_dns; do uci add_list network.wan.dns="$v"; done
+		uci set network.wan.ipaddr="$(val $f wan_ipaddr)"
+		uci set network.wan.netmask="$(val $f wan_netmask)"
+		uci set network.wan.gateway="$(val $f wan_gateway)"
+		# the list is split at its blanks and at nothing else
+		set -f
+		for v in $(val $f wan_dns); do uci add_list network.wan.dns="$v"; done
+		set +f
 		;;
 	dhcp) uci set network.wan.proto=dhcp ;;
 	esac
-	[ -n "$lan_ipaddr" ] && uci set network.lan.ipaddr="$lan_ipaddr"
-	[ -n "$lan_netmask" ] && uci set network.lan.netmask="$lan_netmask"
+	v="$(val $f lan_ipaddr)"
+	[ -n "$v" ] && uci set network.lan.ipaddr="$v"
+	v="$(val $f lan_netmask)"
+	[ -n "$v" ] && uci set network.lan.netmask="$v"
 	uci commit network
 }
 
 cmd_preview() {
+	local t=$WORK/preview
 	open_stock
-	collect short | json_preview
+	collect short > $t
 	cleanup
+	refuse_bad $t
+	json_preview < $t
+	rm -f $t
 }
 
 cmd_apply() {
-	local how=${1:-manual} t
+	local how=${1:-manual} t netmode wan_proto b w2= w5=
 	open_stock
 	t=$WORK/values
-	collect full | sed "s/'/'\\\\''/g; s/^\([^=]*\)=\(.*\)$/\1='\2'/" > $t
+	collect full > $t
 	cleanup
-	. $t
+	refuse_bad $t
+	netmode="$(val $t netmode)"
+	wan_proto="$(val $t wan_proto)"
 	# whc_cap is the main router of a Xiaomi mesh: it still routes and has the
 	# WAN, only whc_re (extender) and the access point modes are not routers
 	case "$netmode" in
@@ -257,11 +342,26 @@ cmd_apply() {
 	esac
 	sysupgrade -b $BACKUP >/dev/null 2>&1 || { rm -f $t; die "cannot back up the current settings"; }
 	apply_net $t
+	[ -n "$(val $t wifi_2G_ssid)" ] && w2=yes
+	[ -n "$(val $t wifi_5G_ssid)" ] && w5=yes
 	if [ $how = auto ]; then
 		# first boot: the wireless config is generated later, once the
-		# radios are up; be7000-wifi-defaults applies this in place of
-		# its default network
-		grep "^wifi_" $t > $PENDING; chmod 600 $PENDING
+		# radios are up; be7000-wifi-defaults applies this over its
+		# default network, band by band. Only the bands wifi_safe lets
+		# through are kept for it (apply_wifi asks once more).
+		rm -f $PENDING
+		for b in 2G 5G; do
+			[ -n "$(val $t wifi_${b}_ssid)" ] || continue
+			if wifi_safe "$(val $t wifi_${b}_encryption)" "$(val $t wifi_${b}_key)"; then
+				[ -s $PENDING ] || echo "plain=1" > $PENDING
+				grep "^wifi_${b}_" $t >> $PENDING
+			else
+				[ $b = 2G ] && w2= || w5=
+				log "the $b network of stock has no WPA password of 8 to 63 characters, left to the default network"
+				logger -t be7000-stock-import "the $b network of stock has no WPA password of 8 to 63 characters: not taken by itself, the default network with a password stays on that band"
+			fi
+		done
+		[ ! -e $PENDING ] || chmod 600 $PENDING
 	else
 		apply_wifi $t
 	fi
@@ -269,11 +369,11 @@ cmd_apply() {
 	{
 		echo "date=$(date +%Y-%m-%dT%H:%M:%S)"
 		echo "how=$how"
-		echo "wifi_2g=${wifi_2G_ssid:+yes}"
-		echo "wifi_5g=${wifi_5G_ssid:+yes}"
+		echo "wifi_2g=$w2"
+		echo "wifi_5g=$w5"
 		echo "wan=$wan_proto"
 	} > $STAMP
-	log "applied ($how): wifi 2g ${wifi_2G_ssid:+yes} 5g ${wifi_5G_ssid:+yes}, wan $wan_proto"
+	log "applied ($how): wifi 2g $w2 5g $w5, wan $wan_proto"
 	logger -t be7000-stock-import "stock settings taken ($how): Wi-Fi, WAN $wan_proto, LAN"
 	echo "stock settings taken; the old ones are in $BACKUP"
 	# by hand on a running router: put them to use once LuCI has its answer
@@ -290,7 +390,7 @@ cmd_undo() {
 
 cmd_status() {
 	if [ -s $STAMP ]; then
-		echo '{"imported":true,'"$(sed 's/"/\\"/g; s/^\([^=]*\)=\(.*\)$/"\1":"\2"/' $STAMP | tr '\n' ',' | sed 's/,$//')"',"backup":'"$([ -s $BACKUP ] && echo true || echo false)"'}'
+		echo '{"imported":true,'"$(sed 's/\\/\\\\/g; s/"/\\"/g; s/^\([^=]*\)=\(.*\)$/"\1":"\2"/' $STAMP | tr '\n' ',' | sed 's/,$//')"',"backup":'"$([ -s $BACKUP ] && echo true || echo false)"'}'
 	else
 		# LuCI asks every few seconds; stock settings do not appear while
 		# the router runs, so look once per boot
@@ -306,22 +406,59 @@ cmd_status() {
 	fi
 }
 
-# called by be7000-wifi-defaults once the radios exist
+# called by be7000-wifi-defaults once the radios exist. The file is only
+# ever written on the first boot, so the rule of the first boot holds for
+# it, also for one an older version left behind.
 cmd_wifi_pending() {
+	local old=1
 	[ -s $PENDING ] || return 1
-	apply_wifi $PENDING
+	[ "$(val $PENDING plain)" = 1 ] && old=0
+	apply_wifi $PENDING auto $old
 	rm -f $PENDING
 	logger -t be7000-stock-import "stock Wi-Fi names and passwords applied"
 }
 
-# first boot of a fresh install: take the stock settings once, before
-# netifd starts, and only while this router still has its defaults
+# Leave VOLMARK beside the stock settings. Answers 0 when it is there
+# afterwards, or when there are no stock settings to guard. WAS=1: it was
+# there before. A volume that is mounted only for this is opened for writing
+# for the one empty file; nothing of stock's is touched.
+mark_volume() {
+	local rc=0
+	WAS=0
+	stock_root || { cleanup; return 0; }
+	if [ -e "$ROOT/$VOLMARK" ]; then
+		WAS=1
+	else
+		[ -z "$VOLMNT" ] || mount -o remount,rw "$VOLMNT" 2>/dev/null
+		: > "$ROOT/$VOLMARK" 2>/dev/null
+		sync
+		[ -e "$ROOT/$VOLMARK" ] || rc=1
+	fi
+	cleanup
+	return $rc
+}
+
+# The installer's first boot: take the stock settings once, before netifd
+# starts, and only while this router still has its defaults. Once means once
+# for the stock settings, not once for this /overlay: the boot after a
+# factory reset finds VOLMARK and takes nothing. A router set up by a version
+# that did not write VOLMARK gets it here, on its first boot with this one.
 cmd_auto() {
-	[ -e $STAMP ] || [ -e /etc/.be7000_stock_auto_done ] && return 0
-	touch /etc/.be7000_stock_auto_done
-	# set by be7000-wifi-defaults on the first boot and kept across
-	# upgrades: this is not a fresh install
-	[ -e /etc/.be7000_secure_defaults ] && return 0
+	local fresh=1
+	# what is taken now would stay behind on the /overlay that is being
+	# left, and the mark would stop the boot that counts
+	[ -e $SWITCHING ] && return 0
+	grep -qs volume $AUTO_DONE && return 0
+	[ -e $STAMP ] || [ -e $AUTO_DONE ] && fresh=0
+	touch $AUTO_DONE
+	if mark_volume; then
+		echo volume > $AUTO_DONE
+	else
+		logger -t be7000-stock-import "could not leave the mark beside the stock settings: a factory reset would take them again"
+	fi
+	[ $fresh = 1 ] && [ "$WAS" = 0 ] || return 0
+	# this is not a fresh install
+	[ -e $SECURE ] && return 0
 	[ "$(uci -q get network.wan.proto)" = dhcp ] || return 0
 	stock_root || { cleanup; return 0; }
 	cleanup
@@ -365,6 +502,8 @@ cmd_diag() {
 	tail -n 20 $LOG 2>/dev/null
 }
 
+# the files made here hold passwords
+umask 077
 mkdir -p $WORK
 case "$1" in
 preview) cmd_preview ;;

@@ -279,6 +279,9 @@ cmd_cancel() {
 		err "could not set the reset job aside"
 		return 1
 	fi
+	# what a power cut left of the old settings while the hook was removing
+	# them from rootfs_data: no later run of the job will do it now
+	rm -rf "${RD_DIR:?}/.be7000_factory_reset_old_upper" "${RD_DIR:?}/.be7000_factory_reset_old_work"
 	sync
 	mark="$RST_OVERLAY/$MARK"
 	if [ "$state" = unscheduled ] && [ -n "$token" ] && [ -f "$mark" ] && [ ! -L "$mark" ] &&

@@ -1,0 +1,8 @@
+#!/bin/sh
+# A router that set Docker up before be7000-docker made the rule that keeps
+# the internet away from the published ports of containers gets it here.
+# Once: be7000-docker notes that it was made, so a rule the owner switched
+# off or deleted stays that way after later updates too. Without Docker
+# nothing happens.
+[ -x /usr/sbin/be7000-docker ] && /usr/sbin/be7000-docker wan-rule
+exit 0
