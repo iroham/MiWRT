@@ -175,12 +175,64 @@ fw_ok() {
 	fw_docker_zone_exists && fw_has_device && fw_has_forwarding docker "$wan" && fw_has_forwarding lan docker
 }
 
+# 0 when the address $1 is in one of the router's own networks
+in_own_network() {
+	uci -q show network | awk -F= -v a="$1" -v q="'" '
+	function num(s,   p) { return split(s, p, ".") == 4 ? ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4] : -1 }
+	{ v = $2; gsub(q, "", v); split(v, w, " "); k = $1 }
+	sub(/\.ipaddr$/, "", k) { ip[k] = w[1] }
+	{ k = $1 } sub(/\.netmask$/, "", k) { mask[k] = w[1] }
+	END {
+		for (k in ip) {
+			n = split(ip[k], c, "/") > 1 ? 2 ^ (32 - c[2]) : (k in mask ? 2 ^ 32 - num(mask[k]) : 1)
+			if (num(c[1]) >= 0 && num(a) >= 0 && int(num(a) / n) == int(num(c[1]) / n)) exit 0
+		}
+		exit 1
+	}'
+}
+
+# Port forwards to a container the owner made by hand stay open: each gets an
+# accept rule of its own in front of the rule below, for exactly the address,
+# the port and the senders the forward names. $1 the wan zone. The forward
+# often names the zone lan (the form in LuCI starts with it), so what counts
+# is where its address is. Prints the names. Not committed here.
+fw_keep_forwards() {
+	local i=0 n=0 r s o v ip port name
+	while uci -q get "firewall.@redirect[$i]" >/dev/null; do
+		r="firewall.@redirect[$i]"; i=$((i + 1))
+		[ "$(uci -q get "$r.src")" = "$1" ] || continue
+		[ "$(uci -q get "$r.enabled")" != 0 ] || continue
+		case "$(uci -q get "$r.target")" in ''|DNAT|dnat) ;; *) continue ;; esac
+		ip="$(uci -q get "$r.dest_ip")"
+		case "$ip" in ''|*[!0-9.]*) continue ;; esac
+		[ "$(uci -q get "$r.dest")" = docker ] || ! in_own_network "$ip" || continue
+		port="$(uci -q get "$r.dest_port")"; [ -n "$port" ] || port="$(uci -q get "$r.src_dport")"
+		[ -n "$port" ] || continue
+		name="$(uci -q get "$r.name")"; [ -n "$name" ] || name="$ip:$port"
+		n=$((n + 1)); s="firewall.be7000_docker_fwd$n"
+		uci -q set "$s=rule"
+		uci -q set "$s.name=Docker-forward-$name"
+		uci -q set "$s.src=$1"
+		uci -q set "$s.dest=docker"
+		uci -q set "$s.dest_ip=$ip"
+		uci -q set "$s.dest_port=$port"
+		uci -q set "$s.target=ACCEPT"
+		for o in proto family src_ip src_mac ipset; do
+			v="$(uci -q get "$r.$o")"
+			[ -z "$v" ] || uci -q set "$s.$o=$v"
+		done
+		echo "$name"
+	done
+}
+
 # $1 the wan zone. Answers 0 when the rule was added now. The rule is saved
 # before the note, so a power cut cannot leave the note without the rule.
 fw_block_wan() {
-	local added=1
+	local added=1 kept
 	[ "$(uci -q get "$FW_BLOCK_NOTE")" = 1 ] && return 1
 	if ! uci -q get "firewall.$FW_BLOCK_SECTION" >/dev/null; then
+		kept="$(fw_keep_forwards "$1" | tr '\n' ',')"
+		[ -z "$kept" ] || logger -t be7000-docker "firewall: port forwards to containers stay open, each with an accept rule of its own (Docker-forward-...): ${kept%,}"
 		uci -q set "firewall.$FW_BLOCK_SECTION=rule"
 		uci -q set "firewall.$FW_BLOCK_SECTION.name=Docker-no-access-from-$1"
 		uci -q set "firewall.$FW_BLOCK_SECTION.src=$1"

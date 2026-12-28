@@ -2,12 +2,12 @@
 	"luci-app-be7000-storage": {
 		"description": "Move /overlay onto a disk",
 		"read": {
-			"cgi-io": [ "backup" ],
 			"ubus": {
 				"be7000-storage": [ "status", "list", "job", "reset_status" ]
 			}
 		},
 		"write": {
+			"cgi-io": [ "backup" ],
 			"ubus": {
 				"be7000-storage": [ "use", "revert", "reset_cancel" ],
 				"system": [ "reboot" ]

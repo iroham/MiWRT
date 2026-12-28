@@ -2,8 +2,9 @@
 # First boot of a fresh install: take Wi-Fi, WAN and LAN from the settings
 # stock left behind, once, while this router still has its defaults (see
 # be7000-stock-import auto). Before netifd (20), so the network comes up
-# with them right away; Wi-Fi defaults (be7000-wifi-defaults, 99) see a
-# configured network and leave it alone.
+# with them right away. Wi-Fi is not written here: the bands with a WPA
+# password are left in /etc/be7000-stock-wifi.pending, and
+# be7000-wifi-defaults (99) puts them over its default network, band by band.
 START=19
 
 boot() {

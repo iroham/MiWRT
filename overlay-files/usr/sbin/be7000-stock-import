@@ -371,7 +371,8 @@ cmd_apply() {
 		echo "how=$how"
 		echo "wifi_2g=$w2"
 		echo "wifi_5g=$w5"
-		echo "wan=$wan_proto"
+		# shown on the overview page: only a word this router knows
+		case "$wan_proto" in dhcp|pppoe|static) echo "wan=$wan_proto" ;; *) echo "wan=other" ;; esac
 	} > $STAMP
 	log "applied ($how): wifi 2g $w2 5g $w5, wan $wan_proto"
 	logger -t be7000-stock-import "stock settings taken ($how): Wi-Fi, WAN $wan_proto, LAN"

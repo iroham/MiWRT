@@ -6,12 +6,15 @@
 #
 #   - every hunk has as many lines as its header says. This is also checked
 #     one level down, for the kernel and package patches that a patch of ours
-#     adds as whole files (patches/tree/026 carries a few hundred of them);
+#     adds as whole files. Those it only changes (nearly all in 026 and 040)
+#     cannot be checked here, since only parts of them are in it: the build
+#     does that with "check-files" once our patches are applied;
 #   - the kernel patch is named after the version it sets, and the hash it
 #     sets belongs to that version;
 #   - the routes of luci-app-commands that run a command ask for POST.
 #
 #   sh scripts/test-patches.sh
+#   sh scripts/test-patches.sh check-files FILE...   only the line counts of these patches
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TMP=$(mktemp -d)
@@ -57,6 +60,14 @@ hunks() {
 	END { if (o != n) close_hunk(); exit bad }
 	' "$1"
 }
+
+if [ "${1:-}" = check-files ]; then
+	shift; bad=0
+	[ $# -gt 0 ] || { echo "no patches to check"; exit 1; }
+	for p; do rm -rf "$TMP/inner"; mkdir "$TMP/inner"; hunks "$p" "$TMP/inner" || bad=1; done
+	[ $bad = 0 ] && echo "$# patches checked"
+	exit $bad
+fi
 
 # check DIR: all of the above for the patches directory DIR
 check() {

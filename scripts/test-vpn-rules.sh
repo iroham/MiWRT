@@ -90,7 +90,7 @@ cat > "$T/bin/curl" <<C
 #!/bin/sh
 echo "\$*" >> $T/curl.log
 out=; via=direct
-while [ \$# -gt 0 ]; do case \$1 in -o) out=\$2; shift;; -x) via=tunnel; shift;; esac; shift; done
+while [ \$# -gt 0 ]; do case \$1 in -o) out=\$2; shift;; -x) via=tunnel; shift;; -K) ls -l \$2 | cut -c1-10 > $T/url; cat \$2 >> $T/url; shift;; esac; shift; done
 [ -e $T/curl-fail-\$via ] && exit 7
 [ -n "\$out" ] && cp $T/answer "\$out"
 exit 0
@@ -186,6 +186,34 @@ grep -q '"192.168.7.0/24"' "$T/tmp/miwrt/tunnel/config.json" || fail "stored lin
 grep -q '8\.8\.8\.0/24' "$T/log" && grep -q '192\.168\.50\.0/24.*192\.168\.50\.0/24' "$T/log" || fail "stored link: the refused networks are not named in the log"
 uc "import * as t from 'miwrt.tunnel'; exit(join(',', t.link_state().link.peer_lans) == '192.168.7.0/24' ? 0 : 1);" || fail "stored link: the page shows networks that are not used"
 pass "a stored link: public ranges and this router's own networks are left out and named in the log"
+
+# a network of this router comes up and goes while the link runs (the internet side after a power cut)
+peer4() { nft list set inet miwrt_tunnel peer4 | tr -d ' \n' | sed -n 's/.*elements={\([^}]*\)}.*/\1/p'; }
+xray4() { grep -o '"192\.168\.[0-9.]*/24"\|"10\.[0-9.]*/[0-9]*"' "$T/tmp/miwrt/tunnel/config.json" | tr -d '"' | grep -vx '10.0.0.0/8' | sort -u | tr '\n' ',' | sed 's/,$//'; }
+restarts() { settle; grep -c '^restart$' "$T/init.log" 2>/dev/null || true; }
+same() { [ "$(peer4)" = "$1" ] && [ "$(xray4)" = "$1" ] || fail "$2: the rules send $(peer4), Xray $(xray4), expected $1"; }
+conf false all '[]' "$(inside '[ "192.168.0.0/24", "192.168.7.0/24" ]')"
+tool prepare || fail "prepare"; : > "$T/running"; : > "$T/init.log"
+same 192.168.0.0/24,192.168.7.0/24 "before"
+tool peers; [ "$(restarts)" = 0 ] || fail "a restart although nothing changed"
+ip addr add 192.168.0.2/24 dev guest0
+tool paused; [ "$(peer4)" = 192.168.7.0/24 ] || fail "rules loaded again send this router's new network to the other one"
+tool peers; [ "$(restarts)" = 1 ] || fail "no restart after a network of this router came up that the link was using"
+tool peers; [ "$(restarts)" = 1 ] || fail "a second restart for the same network"
+tool prepare; same 192.168.7.0/24 "after the network came up"
+ip addr del 192.168.0.2/24 dev guest0
+tool paused; [ "$(peer4)" = 192.168.7.0/24 ] || fail "rules loaded again send a network into the link that Xray was not given"
+tool peers; tool peers; [ "$(restarts)" = 1 ] || fail "a network that was gone for a moment restarts the VPN"
+touch -d '2020-01-01 00:00:00' "$T/tmp/miwrt/tunnel-peers.more"
+tool peers; [ "$(restarts)" = 2 ] || fail "a network that is free again does not come back"
+tool prepare; same 192.168.0.0/24,192.168.7.0/24 "after the network was gone for good"
+# networks this router only has a route to count too, but not a provider's route for a whole private range
+conf false all '[]' "$(inside '[ "10.8.0.0/24", "10.20.0.0/16", "192.168.7.0/24" ]')"
+ip route add 10.8.0.0/24 dev guest0 table 52; ip route add 10.0.0.0/8 dev guest0
+tool prepare; same 10.20.0.0/16,192.168.7.0/24 "with routes"
+ip route del 10.8.0.0/24 table 52; ip route del 10.0.0.0/8 dev guest0
+rm -f "$T/running" "$T/tmp/miwrt/tunnel-peers"
+pass "a network of this router that comes or goes while the link runs: rules and Xray follow together"
 
 conf false all '[]' null
 uc "import * as t from 'miwrt.tunnel';
@@ -386,6 +414,15 @@ tool subs-update 2>/dev/null; settle
 [ "$(got 'length(c.servers)')" = 1 ] || fail "a stored http subscription lost its servers"
 got 't.state(false).subscriptions[0].error' | grep -q 'http://' || fail "a stored http subscription does not say why it is not updated"
 pass "a stored http subscription keeps its servers, is not fetched and says why"
+
+# the address itself, often the key to the account, is on no command line
+conf false all '[]' null '[]'; : > "$T/curl.log"
+uc "import * as t from 'miwrt.tunnel'; t.subs_action({ action: 'add', url: 'https://sub.example.net/a/SECRET?x=1&y=back\\\\slash\$' });" || true
+grep -q SECRET "$T/curl.log" && fail "the address of a subscription is on a command line"
+[ "$(cat "$T/url")" = "-rw-------
+url = \"https://sub.example.net/a/SECRET?x=1&y=back\\\\slash\$\"" ] || fail "the address curl gets: $(cat "$T/url")"
+[ -z "$(ls "$T/tmp/miwrt/tunnel" | grep '^fetch')" ] || fail "a file with the address is left behind"
+pass "the address of a subscription is handed to curl in a file only root can read"
 
 # ---- what a login that may only read gets ----
 

@@ -236,17 +236,22 @@ bfr_block_extroot() {
 	[ ! -e "$rootfstab" ] && [ ! -L "$rootfstab" ]
 }
 
+# fstab says where /overlay is. bigoverlay goes with it: a start without the
+# USB disk runs from rootfs_data, and with the image's own bigoverlay file it
+# would restart twice, looking for the settings partition it was moved off.
 bfr_restore_extroot() {
 	local rdmnt="$1" job="$2"
-	local cfg="$rdmnt/upper/etc/config" fstab="$rdmnt/upper/etc/config/fstab"
-	local tmp="$rdmnt/upper/etc/config/.fstab.be7000-reset-new"
+	local cfg="$rdmnt/upper/etc/config" f tmp
 
 	mkdir -p "$cfg" || return 1
-	rm -f "$tmp" || return 1
-	cp -a "$job/config/fstab" "$tmp" || return 1
-	cmp -s "$job/config/fstab" "$tmp" || return 1
-	mv "$tmp" "$fstab" || return 1
-	cmp -s "$job/config/fstab" "$fstab" || return 1
+	for f in bigoverlay fstab; do
+		tmp="$cfg/.$f.be7000-reset-new"
+		rm -f "$tmp" || return 1
+		cp -a "$job/config/$f" "$tmp" || return 1
+		cmp -s "$job/config/$f" "$tmp" || return 1
+		mv "$tmp" "$cfg/$f" || return 1
+		cmp -s "$job/config/$f" "$cfg/$f" || return 1
+	done
 	sync
 	return 0
 }

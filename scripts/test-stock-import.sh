@@ -17,12 +17,13 @@ sed -e '/^# the files made here hold passwords$/,$d' -e "s#/etc/\.be7000#$T/etc/
 grep -q "^STAMP=$T/etc/.be7000_stock_imported" "$T/import" && grep -q "^WORK=$T/tmp/be7000-stock" "$T/import" ||
 	fail "test setup: the files of the program were not moved"
 ! grep -q '^case "\$1" in' "$T/import" || fail "test setup: the command part is still there"
-mkdir -p "$T/etc" "$T/tmp/be7000-stock" "$T/cfg" "$T/stock" "$T/vol/sec_cfg"
+mkdir -p "$T/etc" "$T/tmp/be7000-stock" "$T/cfg" "$T/stock" "$T/vol/sec_cfg" "$T/uci-save"
 cd "$T"
 REAL_UCI=$(command -v uci)
 # the router's own settings are $T/cfg; a call that names a directory (the stock ones) keeps it
 uci() {
-	case " $* " in *" -c "*) "$REAL_UCI" "$@" ;; *) "$REAL_UCI" -c "$T/cfg" "$@" ;; esac
+	# pending changes in a place of their own, not the one every uci shares
+	case " $* " in *" -c "*) "$REAL_UCI" -t "$T/uci-save" "$@" ;; *) "$REAL_UCI" -t "$T/uci-save" -c "$T/cfg" "$@" ;; esac
 }
 logger() { shift 2; echo "$*" >> "$T/syslog"; }
 sysupgrade() { : > "$T/backup-made"; }
@@ -85,7 +86,7 @@ config interface 'wan'
 	option password 'pppoe-pw'
 W
 	: > "$T/stock/wireless"
-	"$REAL_UCI" -c "$T/stock" -q batch <<W
+	"$REAL_UCI" -t "$T/uci-save" -c "$T/stock" -q batch <<W
 set wireless.a=wifi-iface
 set wireless.a.ifname='wl1'
 set wireless.a.ssid='Home 2G'
@@ -99,14 +100,14 @@ set wireless.b.key='$4'
 commit wireless
 W
 }
-get() { "$REAL_UCI" -c "$T/cfg" -q get "$1" || true; }
+get() { "$REAL_UCI" -t "$T/uci-save" -c "$T/cfg" -q get "$1" || true; }
 
 # --- a value is copied, never run ---
 router_fresh; stock psk2 goodpassword psk2 goodpassword
-"$REAL_UCI" -c "$T/stock" set wireless.a.ssid="\$(touch $T/RAN1)\`touch $T/RAN2\`'; touch $T/RAN3; '"
-"$REAL_UCI" -c "$T/stock" set network.wan.password="x'; touch $T/RAN4; echo '"
-"$REAL_UCI" -c "$T/stock" set network.wan.username='a b*c'
-"$REAL_UCI" -c "$T/stock" commit
+"$REAL_UCI" -t "$T/uci-save" -c "$T/stock" set wireless.a.ssid="\$(touch $T/RAN1)\`touch $T/RAN2\`'; touch $T/RAN3; '"
+"$REAL_UCI" -t "$T/uci-save" -c "$T/stock" set network.wan.password="x'; touch $T/RAN4; echo '"
+"$REAL_UCI" -t "$T/uci-save" -c "$T/stock" set network.wan.username='a b*c'
+"$REAL_UCI" -t "$T/uci-save" -c "$T/stock" commit
 (cmd_apply manual) > "$T/out" 2>&1 || fail "import of odd but plain values failed: $(cat "$T/out")"
 ls "$T"/RAN* >/dev/null 2>&1 && fail "text from the stock settings was run: $(ls "$T"/RAN*)"
 [ "$(get wireless.default_radio0.ssid)" = "\$(touch $T/RAN1)\`touch $T/RAN2\`'; touch $T/RAN3; '" ] || fail "the name was not copied as it is: $(get wireless.default_radio0.ssid)"
@@ -119,9 +120,9 @@ ls "$T"/RAN* >/dev/null 2>&1 && fail "text from the stock settings was run: $(ls
 # a line break in any value: nothing is taken, nothing runs (the old code ran the second line)
 for opt in wireless.a.ssid wireless.b.key network.wan.username network.wan.password network.lan.ipaddr xiaoqiang.common.NETMODE; do
 	router_fresh; stock psk2 goodpassword psk2 goodpassword
-	"$REAL_UCI" -c "$T/stock" set "$opt=Home
+	"$REAL_UCI" -t "$T/uci-save" -c "$T/stock" set "$opt=Home
 touch $T/PWNED #"
-	"$REAL_UCI" -c "$T/stock" commit
+	"$REAL_UCI" -t "$T/uci-save" -c "$T/stock" commit
 	cp "$T/cfg/network" "$T/net.before"; cp "$T/cfg/wireless" "$T/wifi.before"
 	if (cmd_apply manual) > "$T/out" 2>&1; then fail "$opt with a line break: the import went through"; fi
 	[ ! -e "$T/PWNED" ] || fail "$opt with a line break: its second line was run"
@@ -134,11 +135,11 @@ touch $T/PWNED #"
 done
 # a tab is a control character too
 router_fresh; stock psk2 goodpassword psk2 goodpassword
-"$REAL_UCI" -c "$T/stock" set wireless.a.key="good$(printf '\t')password"; "$REAL_UCI" -c "$T/stock" commit
+"$REAL_UCI" -t "$T/uci-save" -c "$T/stock" set wireless.a.key="good$(printf '\t')password"; "$REAL_UCI" -t "$T/uci-save" -c "$T/stock" commit
 if (cmd_apply manual) >/dev/null 2>&1; then fail "a password with a tab was taken"; fi
 # names in other alphabets are plain text
 router_fresh; stock psk2 goodpassword psk2 goodpassword
-"$REAL_UCI" -c "$T/stock" set wireless.a.ssid='Дом 家'; "$REAL_UCI" -c "$T/stock" commit
+"$REAL_UCI" -t "$T/uci-save" -c "$T/stock" set wireless.a.ssid='Дом 家'; "$REAL_UCI" -t "$T/uci-save" -c "$T/stock" commit
 (cmd_apply manual) >/dev/null 2>&1 || fail "a name that is not ASCII stopped the import"
 [ "$(get wireless.default_radio0.ssid)" = 'Дом 家' ] || fail "a name that is not ASCII was changed"
 # the preview hides the secrets and is one JSON object

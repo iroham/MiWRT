@@ -537,10 +537,13 @@ assert_extroot_restored() {
 	local rd="$1"
 	assert_file "$rd/upper/etc/config/fstab" "restored rootfs_data fstab"
 	assert_eq "$(cat "$rd/upper/etc/config/fstab")" fstab-kept "restored rootfs_data fstab contents"
+	# without it a start without the disk goes looking for the settings partition
+	assert_file "$rd/upper/etc/config/bigoverlay" "bigoverlay settings in rootfs_data"
+	assert_eq "$(cat "$rd/upper/etc/config/bigoverlay")" bigoverlay-kept "bigoverlay settings in rootfs_data"
 	assert_absent "$rd/etc/config/fstab" "legacy rootfs_data fstab remained active"
 	# and nothing else: the settings the last update restored are gone
 	assert_no_old_settings "$rd" "rootfs_data after the reset"
-	assert_eq "$(find "$rd/upper" -mindepth 1 -print | wc -l | tr -d '[:space:]')" 3 "entries in upper of rootfs_data after the reset"
+	assert_eq "$(find "$rd/upper" -mindepth 1 -print | wc -l | tr -d '[:space:]')" 4 "entries in upper of rootfs_data after the reset"
 	[ -d "$rd/work" ] || fail "work is gone from rootfs_data"
 	assert_eq "$(find "$rd/work" -mindepth 1 -print | wc -l | tr -d '[:space:]')" 0 "entries in work of rootfs_data after the reset"
 	assert_eq "$(readlink "$rd/.fs_state")" 2 "state file of fstools in rootfs_data"

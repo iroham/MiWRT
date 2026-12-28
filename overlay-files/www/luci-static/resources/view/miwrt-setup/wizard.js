@@ -55,6 +55,7 @@ const STR = {
 		e_fix: 'Check the highlighted fields.',
 		e_generic: 'Something went wrong: {0}',
 		e_router_said: 'The router answered: {0}',
+		e_secrets: 'The router did not hand over its stored passwords. Reload the page before you apply the settings, so that none of them is lost.',
 
 		s_region: 'Region',
 		s_mode: 'Connection',
@@ -320,6 +321,7 @@ const STR = {
 		e_fix: 'Проверьте отмеченные поля.',
 		e_generic: 'Что-то пошло не так: {0}',
 		e_router_said: 'Ответ роутера: {0}',
+		e_secrets: 'Роутер не передал сохранённые пароли. Перезагрузите страницу, прежде чем применять настройки, чтобы ни один из них не потерялся.',
 
 		s_region: 'Регион',
 		s_mode: 'Подключение',
@@ -585,6 +587,7 @@ const STR = {
 		e_fix: '请检查标出的字段。',
 		e_generic: '出现错误：{0}',
 		e_router_said: '路由器返回：{0}',
+		e_secrets: '路由器未能提供已保存的密码。请先刷新页面，再应用设置，以免丢失密码。',
 
 		s_region: '地区',
 		s_mode: '连接',
@@ -1039,6 +1042,8 @@ function defaults() {
 
 /* answers survive a reload of the page (but no passwords for the router, PPPoE or AdGuard Home) */
 function save() {
+	// what stands in the password fields then is not what the router has: a reload must not bring it back
+	if (st.secrets_missing) return;
 	try {
 		const c = JSON.parse(JSON.stringify(cfg));
 		c.password = c.password2 = '';
@@ -1803,6 +1808,10 @@ const FIELD_STEP = { region: 'region', mode: 'mode', wifi: 'wifi', channel: 'cha
 
 async function apply() {
 	if (ui.busy) return;
+	if (st.secrets_missing) {
+		ui.banner = t('e_secrets');
+		return render();
+	}
 	// every page once more, in case something changed on an earlier page after a later one was checked
 	for (const s of steps()) {
 		const e = VALIDATE[s]();
@@ -2275,17 +2284,21 @@ function render(focusId) {
 }
 
 /* The stored passwords come from a call of their own, which needs the right to change settings: for a
-   login without it those fields start empty. Asked twice, so that one lost request does not empty them
-   for the administrator. */
+   login without it those fields start empty. Asked again after a second, so that one lost request does
+   not empty them for the administrator; without an answer nothing can be applied (see apply), or the
+   empty fields would take the place of the stored passwords. */
 function withSecrets(status) {
 	if (!status || typeof status != 'object') return status;
-	return callSecrets().catch(() => callSecrets()).then(s => {
+	return callSecrets().catch(() => new Promise(r => setTimeout(r, 1000)).then(() => callSecrets())).then(s => {
 		(status.wan = status.wan || {}).password = s.wan_password;
 		(status.wifi = status.wifi || {}).key = s.wifi_key || '';
 		if (status.guest) status.guest.key = s.guest_key;
 		if (status.iot) status.iot.key = s.iot_key;
 		return status;
-	}).catch(() => status);
+	}).catch(() => {
+		status.secrets_missing = true;
+		return status;
+	});
 }
 
 return view.extend({
@@ -2323,6 +2336,7 @@ return view.extend({
 			if (ui.screen == 'apply') ui.timer = setTimeout(poll, 2000);
 		}
 		lang = uiLang();
+		if (st.secrets_missing) ui.banner = t('e_secrets');
 		if (ui.lostPpass) {
 			ui.fromReview = (ui.screen == 'review');
 			ui.screen = 'mode';

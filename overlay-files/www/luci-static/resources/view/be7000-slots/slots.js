@@ -88,7 +88,7 @@ return view.extend({
 				return;
 			}
 			var k = (KIND[r.kind] || KIND.unknown)();
-			L.dom.content(what, r.version ? '%s: %s'.format(k, r.version) : k);
+			L.dom.content(what, [ r.version ? '%s: %s'.format(k, r.version) : k ]);
 			L.dom.content(act, '');
 			if (r.kind == 'stock' || r.kind == 'openwrt')
 				act.appendChild(E('button', {

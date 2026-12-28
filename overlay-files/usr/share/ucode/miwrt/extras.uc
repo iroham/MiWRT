@@ -599,6 +599,17 @@ export function services_tick() {
 	hub.add_alert('router', 'Address service restarted', 'The part of the router that hands out addresses to devices had stopped, so devices could join Wi-Fi but not get online. It was started again.', 'critical');
 };
 
+/* Once after every start: up to 2.3.1 a router whose serial number could not be read got a Wi-Fi password
+   that is the same on every such router and printed in the public guides. An update does not change a
+   password (every device would drop out), so the owner is asked to. */
+export function published_key_tick() {
+	if (stat(RUN + '/wifi-key-checked')) return;
+	writefile(RUN + '/wifi-key-checked', '');
+	let found = false;
+	cursor().foreach('wireless', 'wifi-iface', w => { if (w.disabled != '1' && (w.key == 'be7000openwrt' || w.key == 'miwrt-ac2100')) found = true; });
+	if (found) hub.locked(() => hub.add_alert('router', 'Change the Wi-Fi password', 'This router still has the Wi-Fi password an early version gave it. It is the same on other routers and publicly known: anyone nearby can join. Set your own under Network, Wireless.', 'critical', 'published-wifi-key', 604800));
+};
+
 // ---------- Wi-Fi off on a schedule ----------
 
 /* Called on every pass. Switches a scheduled network off at its start time and back on at its end.

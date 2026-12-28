@@ -27,6 +27,7 @@ const SUBS_JOB = RUN + '/tunnel-subs';           // exists while subscriptions a
 const CHECKING = RUN + '/tunnel-checking';       // exists while a check started from the web page runs
 const APPLIED = RUN + '/tunnel-applied';         // touched by every change that restarts the service
 const HELD = RUN + '/tunnel-held';               // the devices on the VPN wait for Xray to be installed again
+const PEERS = RUN + '/tunnel-peers';             // the other router's networks the rules and Xray were last given
 const TAKEN = RUN + '/tunnel-taken.json';        // which devices the rules held when they were last loaded
 export const XRAY = '/usr/bin/xray';
 export const TOOL = '/usr/sbin/miwrt-tunnel';
@@ -194,15 +195,25 @@ function lan_ips() {
 	return out;
 }
 
-/* Every network this router has an address in (home, guest, IoT, the internet side, containers). */
+/* Every network this router has an address in (home, guest, IoT, the internet side, containers) or a
+   route to (behind WireGuard or Tailscale, say). A route wider than a /16 does not count: providers
+   hand out such ones for a whole private range, 10.0.0.0/8 for their television for example. */
 function local_cidrs() {
 	let out = lan_cidrs();
-	for (let line in split(hub.run('ip -4 -o addr show 2>/dev/null'), '\n')) {
-		let m = match(line, /\sinet ([0-9.]+)(\/([0-9]+))?\s/);
-		let n = m ? ip2int(m[1]) : null, bits = m?.[3] != null ? +m[3] : 32;
-		if (n == null || bits < 1 || bits > 32) continue;
+	let add = (ip, len, least) => {
+		let n = ip2int(ip), bits = len != null ? +len : 32;
+		if (n == null || bits < least || bits > 32) return;
 		let c = `${int2ip(n & (0xffffffff << (32 - bits)) & 0xffffffff)}/${bits}`;
 		if (index(out, c) < 0) push(out, c);
+	};
+	for (let line in split(hub.run('ip -4 -o addr show 2>/dev/null'), '\n')) {
+		let m = match(line, /\sinet ([0-9.]+)(\/([0-9]+))?\s/);
+		if (m) add(m[1], m[3], 1);
+	}
+	// "local", "broadcast", "default" and the like start with a word
+	for (let line in split(hub.run('ip -4 route show table all 2>/dev/null'), '\n')) {
+		let m = match(line, /^([0-9.]+)(\/([0-9]+))?\s/);
+		if (m) add(m[1], m[3], 16);
 	}
 	return out;
 }
@@ -214,7 +225,8 @@ function shown(v) {
 
 /* The networks of the other router that this router sends through the link: of those it named, the
    private home ranges that meet none of this router's own networks. Checked every time the settings
-   are read, so a link stored by an older version and a network added here later are covered too.
+   are read, so a link stored by an older version is covered too; for a network that comes or goes
+   while the link runs, see peers_check().
    Returns { ok: [...], bad: [ { net, why } ] }. */
 function peer_split(l) {
 	let mine = null, ok = [], bad = [];
@@ -230,6 +242,20 @@ function peer_split(l) {
 
 function peer_lans(l) {
 	return peer_split(l).ok;
+}
+
+/* Noted before the configuration is written: a network that comes up in between then shows as a
+   difference at the next look, never the other way round. */
+export function peers_note(c) {
+	mkdir(RUN);
+	writefile(PEERS, join(' ', peer_lans(c.link)));
+}
+
+/* What of it the running Xray and the rules were given (all of it before the first start). Rules that
+   are loaded again in between must not send anything into the link that Xray does not know. */
+function peers_used(l) {
+	let now = peer_lans(l), had = readfile(PEERS);
+	return had == null ? now : filter(now, c => index(split(had, ' '), c) >= 0);
 }
 
 // ---------- settings ----------
@@ -656,7 +682,7 @@ function mac_set(name, macs) {
 /* The rules for the settings c (text for nft -f). */
 export function nft_rules(c) {
 	let target = vpn_target(c), l = c.link, dev = lan_device();
-	let peer = l ? peer_lans(l) : [];
+	let peer = l ? peers_used(l) : [];
 	let macs = filter(c.devices ?? [], m => hub.is_mac(m));
 	let t = 'table inet miwrt_tunnel {\n';
 	t += nft_set('private4', 'ipv4_addr', PRIVATE_V4);
@@ -1096,8 +1122,15 @@ function fetch_text(url, via_tunnel) {
 	mkdir(DIR);
 	let f = DIR + `/fetch.${rand_hex(4)}.tmp`;
 	let proxy = via_tunnel ? `-x socks5h://127.0.0.1:${SOCKS_PORT}` : '';
+	// the address is the key to the subscription and a command line is open to every process, so curl
+	// reads it from a file only root can read
+	let af = f + '.url', a = open(af, 'w', 0600);
+	if (!a) return null;
+	a.write(`url = "${replace(url, /[\\"]/g, '\\$&')}"\n`);
+	a.close();
 	// https only, also after a redirect: over plain http anyone on the way could put in servers of their own
-	let rc = system(`curl -s -f -L --proto =https --proto-redir =https -m 25 --max-filesize 1048576 -A MiWRT ${proxy} -o ${f} ${q(url)} >/dev/null 2>&1`);
+	let rc = system(`curl -s -f -L --proto =https --proto-redir =https -m 25 --max-filesize 1048576 -A MiWRT ${proxy} -o ${f} -K ${af} >/dev/null 2>&1`);
+	unlink(af);
 	let text = rc == 0 ? readfile(f) : null;
 	unlink(f);
 	return text;
@@ -1520,7 +1553,8 @@ export function link_action(b) {
 			let err = write_config(c);
 			if (err) return err;
 			store(c);
-			hub.add_alert('internet', 'Router link joined', `Linked with ${l.peer_name}.`, 'info');
+			let bad = peer_split(l).bad[0];
+			hub.add_alert('internet', 'Router link joined', `Linked with ${l.peer_name}.` + (bad ? ` Its network ${bad.net} cannot be reached from here: ${bad.why}.` : ''), bad ? 'warning' : 'info');
 			apply();
 			return null;
 		}
@@ -1595,6 +1629,29 @@ export function held(on) {
 	writefile(HELD, '');
 }
 
+/* A network of this router came or went while the link runs (the internet side after a power cut, a
+   container network): the other router's networks are worked out again, and the service restarts when
+   that changes them, so that the rules and Xray always hold the same list. One that now meets a network
+   of this router is taken out at once; one that is free again comes back after five minutes, so a line
+   that drops for a moment does not restart the VPN. */
+export function peers_check() {
+	let c = conf();
+	if (!length(c.link?.peer_lans) || !service_running()) return;
+	let had = readfile(PEERS);
+	if (had == null) return;
+	let now = peer_lans(c.link), old = filter(split(had, ' '), x => length(x) > 0);
+	let gone = filter(old, x => index(now, x) < 0);
+	if (!length(gone)) {
+		if (length(now) == length(old)) { unlink(PEERS + '.more'); return; }
+		if (!access(PEERS + '.more')) { writefile(PEERS + '.more', ''); return; }
+		if (!older(PEERS + '.more', 300)) return;
+	}
+	unlink(PEERS + '.more');
+	peers_note(c);
+	system([ 'logger', '-t', 'miwrt-tunnel', length(gone) ? `router link: ${join(', ', gone)} is a network of this router now and is no longer sent to the other router` : 'router link: a network of the other router can be used again' ]);
+	apply();
+}
+
 /* From the 30 s pass: when a check is due, it runs in the background (it can take a few seconds). */
 export function tick() {
 	if (!access(CONF)) return;
@@ -1603,6 +1660,7 @@ export function tick() {
 		held(false);
 		if (wanted(c)) apply();
 	}
+	peers_check();
 	let due = subs_due();
 	if (service_running()) {
 		if (vpn_target(c)) {

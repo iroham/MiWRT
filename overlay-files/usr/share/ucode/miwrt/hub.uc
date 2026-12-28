@@ -363,8 +363,7 @@ export function ag_call(cfg, path, payload, method) {
 	if (!hf) return { code: 0, error: 'The router could not prepare the request to the ad blocker.' };
 	hf.write(`Authorization: Basic ${b64enc(cfg.username + ':' + cfg.password)}\n`);
 	hf.close();
-	// an ad blocker that sends http callers on to its https port is followed there, as before
-	let cmd = `curl -g -sS --connect-timeout 8 -m 20 -L --location-trusted --max-redirs 5 --post301 --post302 -H @${headf}`;
+	let cmd = `curl -g -sS --connect-timeout 8 -m 20 -H @${headf}`;
 	if (payload != null) {
 		bodyf = `${RUN}/ag-${id}.json`;
 		writefile(bodyf, sprintf('%J', payload));
@@ -372,9 +371,13 @@ export function ag_call(cfg, path, payload, method) {
 	}
 	if (method == 'PUT') cmd += ' -X PUT';
 	let secure = substr(cfg.url, 0, 6) == 'https:';
+	// An ad blocker that sends http callers on to its https port is followed there, and one with a
+	// certificate the authorities vouch for to another such one. With a remembered key nobody is
+	// followed: curl holds the key against the first connection only, not against where it is sent.
+	let follow = '-L --location-trusted --max-redirs 5 --post301 --post302';
 	let ask = (tls) => {
-		let how = '-k --proto-redir =http,https';
-		if (secure) how = (tls == 'ca' ? '' : `-k --pinnedpubkey '${tls}' `) + '--proto-redir =https';
+		let how = `-k ${follow} --proto-redir =http,https`;
+		if (secure) how = tls == 'ca' ? `${follow} --proto-redir =https` : `-k --pinnedpubkey '${tls}'`;
 		let out = run(`${cmd} ${how} -w '\\n%{http_code} %{exitcode}' '${cfg.url}${path}' 2>/dev/null`);
 		let m = match(out, /\n([0-9]{3}) ([0-9]+)$/s);
 		return m ? { http: +m[1], exit: +m[2], text: substr(out, 0, length(out) - length(m[0])) } : { http: 0, exit: -1, text: '' };
@@ -513,13 +516,14 @@ function merge_devices(s, db, rt) {
 		let d = db[mac];
 		if (!d) {
 			// A ceiling on remembered devices: something that keeps inventing addresses must not fill the
-			// router's storage. The oldest device nobody named makes room; if all are named, the new one waits.
+			// router's storage. A device nobody named makes room, first the ones seen within one day only (such
+			// as made-up addresses), then the oldest; if all are named, the new one waits.
 			if (length(db) >= MAX_DEVICES) {
-				let oldest = null, at = null;
+				let oldest = null, at = null, brief = null;
 				for (let m, o in db) {
 					if ((m in assoc) || (m in s.wired) || !plain_device(o)) continue;
-					let t = o.last_seen ?? o.first_seen ?? 0;
-					if (at == null || t < at) { at = t; oldest = m; }
+					let t = o.last_seen ?? o.first_seen ?? 0, once = t - (o.first_seen ?? 0) < 86400;
+					if (at == null || (once && !brief) || (once == brief && t < at)) { at = t; oldest = m; brief = once; }
 				}
 				if (oldest == null) continue;
 				delete db[oldest];
@@ -1593,8 +1597,10 @@ function caller_known(who) {
 /* Wrong passwords of the last 10 minutes are counted per caller (5 and that caller waits) and overall.
    From 40 overall, only known callers are still heard, each for 2 wrong tries: something that keeps
    guessing under ever new addresses stops there, and it does not lock out the household's own devices.
-   What can be guessed in 10 minutes is so held to 40 plus a few tries per known device. Callers hold
-   the lock, so requests sent side by side cannot each slip under a limit. */
+   What can be guessed in 10 minutes is so held to 40 plus 2 per device on the router's list, which has
+   room for 600: somebody inside who puts made-up addresses on it a day ahead gets that many more. It
+   is no bound on guessing the password as such, the login page of LuCI asks for the same one. Callers
+   hold the lock, so requests sent side by side cannot each slip under a limit. */
 const FAILS_EACH = 5, FAILS_ALL = 40, FAILS_KNOWN = 2;
 
 function fails_now(ip, phone) {

@@ -27,14 +27,15 @@ sed -e '/^# the files made here hold passwords$/,$d' -e "s#/etc/\.be7000#$T/etc/
 grep -q "KEYFILE=$T/etc/miwrt-wifi-key" "$T/be" && grep -q "KEYFILE=$T/etc/miwrt-wifi-key" "$T/ac" && grep -q "f=$T/etc/miwrt-wifi-key" "$T/note" ||
 	fail "test setup: the scripts do not agree on the file of the password"
 grep -q 'stock_import wifi-pending' "$T/be" || fail "test setup: the import was not redirected"
-mkdir -p "$T/tmp"
+mkdir -p "$T/tmp" "$T/uci-save"
 cd "$T"
 
 REAL_UCI=$(command -v uci)
 uci() {
-	case " $* " in *" -c "*) "$REAL_UCI" "$@" ;; *) "$REAL_UCI" -c "$T/cfg" "$@" ;; esac
+	# pending changes in a place of their own, not the one every uci shares
+	case " $* " in *" -c "*) "$REAL_UCI" -t "$T/uci-save" "$@" ;; *) "$REAL_UCI" -t "$T/uci-save" -c "$T/cfg" "$@" ;; esac
 }
-get() { "$REAL_UCI" -c "$T/cfg" -q get "$1" || true; }
+get() { "$REAL_UCI" -t "$T/uci-save" -c "$T/cfg" -q get "$1" || true; }
 logger() { shift 2; echo "$*" >> "$T/syslog"; }
 wifi() { echo "wifi $*" >> "$T/calls"; }
 sleep() { :; }

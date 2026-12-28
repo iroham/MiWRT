@@ -95,6 +95,13 @@ jobs:
 
       # The OpenWrt tree plus a toolchain does not fit next to the preinstalled
       # SDKs the runner image ships.
+      # A warm run has no signing key and builds a cut-down image: started on
+      # a tag, or with one typed in, it would publish that as the release.
+      - name: A warm run releases nothing
+        if: "inputs.warm && (github.ref_type == 'tag' || inputs.release_tag != '')"
+        run: |
+          echo "::error::'warm' only fills the compiler cache: start it on a branch, without a release tag"; exit 1
+
       - name: Check the release tag
         if: inputs.release_tag != ''
         run: |
@@ -146,6 +153,10 @@ jobs:
           if find . -name '*.rej' -o -name '*.orig' | grep -q .; then
             echo "::error::rejected hunks left behind"; find . -name '*.rej' -o -name '*.orig'; exit 1
           fi
+          # the kernel and package patches ours have changed: whole again?
+          # (a wrong line count would show only when the kernel is built)
+          sed -n 's|^+++ b/\(.*\.patch\).*|\1|p' ../repo/patches/tree/*.patch | sort -u |
+            while read -r p; do [ ! -f "$p" ] || echo "$p"; done | xargs sh ../repo/scripts/test-patches.sh check-files
           mkdir -p files
           cp -a ../repo/overlay-files/. files/
           cp -a ../repo/awg-feed .
@@ -328,6 +339,9 @@ jobs:
           # commits and have no hash a copy out of the cache could be held
           # against (patches/tree/015), so they are packed again every time.
           rm -f dl/ath11k-firmware-2024.10.14~*.tar.zst dl/ath11k-legacy-firmware-*.tar.zst
+          # The second and third archive of zapret2 are held against their
+          # hash only when they are downloaded, not when a copy is there.
+          rm -f dl/zapret2-luajit-* dl/zapret2-upx-*
           make -j"$(nproc)" download
 
       - name: Build toolchain and kernel
@@ -381,7 +395,7 @@ jobs:
       # throwaway one for itself (the same rule in package/Makefile). Test
       # packages are meant to be installed on a router, so that run has it.
       - name: Signing key
-        if: "!inputs.warm || inputs.test_packages != '' || inputs.release_tag != ''"
+        if: "!inputs.warm || inputs.test_packages != ''"
         env:
           APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
         run: |

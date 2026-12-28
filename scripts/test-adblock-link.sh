@@ -45,6 +45,7 @@ W
 # a second one that sends every caller on to the first one's https port
 printf '#!/bin/sh\nprintf "Status: 302 Found\\r\\nLocation: https://127.0.0.1:%s/control/status\\r\\n\\r\\n"\n' "$PS" > "$T/www2/control/status"
 chmod +x "$T/www/control/status" "$T/www2/control/status"
+P3=$((P + 4))
 
 cert() { openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$T/$1.key" -out "$T/$1.crt" -days 2 -subj "/CN=$2" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1; }
 cert own1 localhost; cert own2 localhost
@@ -89,6 +90,14 @@ want "logins shown to the other certificate after a change" "$(shown)" "$n"
 want "linking again" "$(link "https://127.0.0.1:$PS")" linked
 want "the key after linking again" "$(kept)" "sha256//$(keyof own2)"
 want "a call after linking again" "$(status)" v0.107
+
+# ---- an ad blocker with a remembered key that sends the caller on: the key is not checked there, so nobody follows
+uhttpd -f -s "127.0.0.1:$P3" -C "$T/own1.crt" -K "$T/own1.key" -h "$T/www2" -x /control >/dev/null 2>&1 &
+PIDS="$PIDS $!"
+i=0; until curl -sk -o /dev/null "https://127.0.0.1:$P3/" 2>/dev/null; do i=$((i + 1)); [ $i -lt 40 ] || fail "the third stand-in does not start"; sleep 1; done
+n=$(shown)
+want "linking an address that sends on to another certificate" "$(link "https://127.0.0.1:$P3")" "The ad blocker answered with error 302."
+want "logins shown where it sends to" "$(shown)" "$n"
 
 # ---- a link from before keys were remembered gets its key at the next contact
 echo "{ \"provider\": \"adguard\", \"where\": \"network\", \"url\": \"https://127.0.0.1:$PS\", \"username\": \"admin\", \"password\": \"s3cret pass\" }" > "$M/adblock.json"

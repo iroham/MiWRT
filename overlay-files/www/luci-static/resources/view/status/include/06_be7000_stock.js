@@ -166,8 +166,8 @@ return baseclass.extend({
 				parts.push(tx.wan.format(st.wan));
 			var when = String(st.date || '').replace('T', ' ');
 			return E('div', {}, [
-				E('p', {}, (st.how == 'auto' ? tx.takenAuto : tx.taken).format(when)),
-				parts.length ? E('p', {}, tx.what.format(parts.join(', '))) : '',
+				E('p', {}, [ (st.how == 'auto' ? tx.takenAuto : tx.taken).format(when) ]),
+				parts.length ? E('p', {}, [ tx.what.format(parts.join(', ')) ]) : '',
 				st.backup ? E('button', {
 					'class': 'cbi-button cbi-button-neutral',
 					'click': ui.createHandlerFn(this, 'undo', tx)
@@ -204,7 +204,7 @@ return baseclass.extend({
 			}
 			var s = r.settings || {};
 			if (s.netmode && s.netmode != 'router' && s.netmode != 'whc_cap') {
-				ui.showModal(tx.previewTitle, [ E('p', {}, tx.notRouter.format(s.netmode)),
+				ui.showModal(tx.previewTitle, [ E('p', {}, [ tx.notRouter.format(s.netmode) ]),
 					E('div', { 'class': 'right' }, E('button', { 'class': 'cbi-button', 'click': ui.hideModal }, tx.close)) ]);
 				return;
 			}
@@ -236,7 +236,7 @@ return baseclass.extend({
 			ui.showModal(tx.previewTitle, [
 				E('table', { 'class': 'table' }, rows),
 				E('p', {}, tx.applyNote),
-				lanChanges ? E('p', { 'class': 'alert-message warning' }, tx.lanNote.format(s.lan_ipaddr)) : '',
+				lanChanges ? E('p', { 'class': 'alert-message warning' }, [ tx.lanNote.format(s.lan_ipaddr) ]) : '',
 				E('div', { 'class': 'right' }, [
 					E('button', { 'class': 'cbi-button', 'click': ui.hideModal }, tx.cancel),
 					' ',

@@ -1,8 +1,13 @@
 #!/bin/sh
 # After the home network comes up again (a network restart takes the local route down with the
 # loopback interface), the VPN's route and firewall rules are put back if the VPN runs.
-[ "$ACTION" = ifup ] || exit 0
-[ "$INTERFACE" = lan ] || [ "$INTERFACE" = loopback ] || exit 0
+# After any network came or went, the router link looks whether the other router's networks are
+# still different from this router's own.
+[ "$ACTION" = ifup ] || [ "$ACTION" = ifdown ] || exit 0
 [ -x /usr/sbin/miwrt-tunnel ] || exit 0
-/usr/sbin/miwrt-tunnel net
+[ -e /etc/miwrt/tunnel.json ] || exit 0
+if [ "$ACTION" = ifup ]; then
+	case "$INTERFACE" in lan|loopback) /usr/sbin/miwrt-tunnel net ;; esac
+fi
+/usr/sbin/miwrt-tunnel peers
 exit 0

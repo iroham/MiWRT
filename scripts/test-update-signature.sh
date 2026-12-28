@@ -134,6 +134,24 @@ run new apply --yes; refused "lines added without the key" "signature does not m
 clean; good; rm -rf "$TMP/web/mirror"; echo other > "$WEB/release/v2.4.0/$DEV-squashfs-sysupgrade.bin"
 run new apply --yes; refused "another image" "checksum mismatch"
 
+# --- builds without a version number, and release candidates ---
+installed debug-20261201-x; clean; good
+run new apply; refused "a debug build without --yes" "only with --yes"
+run new apply --yes; flashed "the latest release over a debug build"
+clean; rm -rf "$TMP/web/mirror"; echo other > "$WEB/release/v2.4.0/$DEV-squashfs-sysupgrade.bin"
+run new apply --yes; refused "another image over a debug build" "checksum mismatch"
+printf 'VERSION=2.4.0\nTAG=v2.4.0-rc1\nDEVICE=%s\nTAG_PREFIX=v\n' "$DEV" > "$TMP/release"; clean; good
+run new check; grep -q "available: 2.4.0" "$TMP/out" || fail "the final release is not offered to its release candidate"
+run new apply --yes; flashed "the final release over its release candidate"
+clean; release v2.4.0-rc1 v2.4.0-rc1 2.4.0 "$DEV" x; run new apply --yes; refused "the same release candidate again" "no newer version"
+clean; release v2.4.0-rc2 v2.4.0-rc2 2.4.0 "$DEV" x; run new apply --yes; refused "another release candidate, whose order nobody checks" "no newer version"
+clean; release v2.3.9 v2.3.9 2.3.9 "$DEV" x; run new apply --yes; refused "an older release over a release candidate" "no newer version"
+
+# --- an image of an earlier release still in the folder ---
+installed 2.3.1; clean; good; run new download; [ "$rc" = 0 ] || fail "test setup: no download"
+release v2.4.1 v2.4.1 2.4.1 "$DEV" "2.4.1"; run new check
+run new apply --yes; flashed "a newer release than the one that was downloaded before"
+
 # --- no newer version ---
 installed 2.4.0; clean; good
 run new apply --yes; refused "the installed version, with --yes" "no newer version"

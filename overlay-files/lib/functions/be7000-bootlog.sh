@@ -36,7 +36,9 @@ be7000_uci_without_secrets() {
 #   - the forms known by name (the first expression);
 #   - name=value and name: value where the name speaks of a secret, and an
 #     option of such a name with its value behind a space (--authkey x);
-#   - the login in front of the host of an address (scheme://login@host);
+#   - the login in front of the host of an address (scheme://login@host),
+#     and all that follows the host: the path of a subscription is its key;
+#   - what follows -u, where curl and others take name:password;
 #   - any run of 40 or more letters, digits and + = _ -, which is a key, a
 #     token or a checksum and never a word.
 # Rather a harmless value too many than a secret in a log people post.
@@ -46,6 +48,8 @@ be7000_lines_without_secrets() {
 		-e 's/((pass|pwd|key|token|secret|auth|psk|cred|login|user)[a-z0-9_-]*[=:]).*/\1 <removed>/I' \
 		-e 's/((^|[[:space:]])--?[a-z0-9_-]*(pass|pwd|key|token|secret|auth|psk|cred|login|user)[a-z0-9_-]*[[:space:]]).*/\1 <removed>/I' \
 		-e 's#://[^/@[:space:]]+@#://<removed>@#g' \
+		-e 's#(://[^/?[:space:]]+)[/?][^[:space:]]+#\1/<removed>#g' \
+		-e 's/((^|[[:space:]])-u[[:space:]]*)[^[:space:]]*:[^[:space:]]*/\1<removed>/g' \
 		-e 's/[A-Za-z0-9+=_-]{40,}/<removed>/g'
 }
 
