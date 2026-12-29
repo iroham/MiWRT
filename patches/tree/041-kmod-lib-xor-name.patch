@@ -1,0 +1,25 @@
+kmod-lib-xor: the arm64 module has another name since Linux 6.18.69
+
+The kernel now builds xor-neon-arm64.ko where it built xor-neon.ko. The
+package looked for the old name only and failed to pack (OpenWrt main has
+the same change in its step to 6.18.69).
+
+diff --git a/package/kernel/linux/modules/lib.mk b/package/kernel/linux/modules/lib.mk
+--- a/package/kernel/linux/modules/lib.mk
++++ b/package/kernel/linux/modules/lib.mk
+@@ -255,11 +255,12 @@ define KernelPackage/lib-xor
+   TITLE:=XOR blocks algorithm support
+   HIDDEN:=1
+   KCONFIG:=CONFIG_XOR_BLOCKS
+-ifneq ($(wildcard $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon.ko),)
++XOR_NEON_FILES := $(wildcard $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon*.ko)
++ifneq ($(XOR_NEON_FILES),)
+   FILES:= \
+     $(LINUX_DIR)/crypto/xor.ko \
+-    $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon.ko
+-  AUTOLOAD:=$(call AutoProbe,xor-neon xor)
++    $(XOR_NEON_FILES)
++  AUTOLOAD:=$(call AutoProbe,$(patsubst $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/%.ko,%,$(XOR_NEON_FILES)) xor)
+ else
+   FILES:=$(LINUX_DIR)/crypto/xor.ko
+   AUTOLOAD:=$(call AutoProbe,xor)
