@@ -6,6 +6,7 @@ import * as power from 'miwrt.power';
 import * as tunnel from 'miwrt.tunnel';
 
 hub.tick();
+hub.password_tick();
 extras.guest_expire();
 extras.wifi_schedule_tick();
 extras.iot_watch_tick();

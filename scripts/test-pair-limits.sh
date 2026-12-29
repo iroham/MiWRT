@@ -113,6 +113,26 @@ want "a start while the list is full" "$(cat "$T/out")" 200
 read -r SID NONCE < "$T/s"
 want "and its second step" "$(run "print(hub.pair_finish({ sid: '$SID', nonce: N, proof: '$(proof "$NONCE" "$N")', name: 'Phone' }, '192.168.1.51').code, ' ', length(hub.load('$R/pairing.json', {})));")" "200 19"
 
+# ---- another administrator password unpairs the phones, an update does not
+shadow() { echo "root:$1:19000:0:99999:7:::" > "$T/etc/shadow"; }
+fresh
+A=$(printf %064d 1) B=$(printf %064d 2)
+echo "{ \"$(printf %s "$A" | sha256sum | cut -c1-64)\": { \"name\": \"Old\", \"created\": 1 }, \"$(printf %s "$B" | sha256sum | cut -c1-64)\": { \"name\": \"Older\", \"created\": 1 } }" > "$M/tokens.json"
+want "phones from before the marks" "$(run "print(hub.token_ok('$A'), ' '); hub.password_tick(); print(hub.token_ok('$A'), ' ', hub.token_ok('$B'), ' ', length(hub.phones()));")" "true true true 2"
+grep -q "$KEY" "$M/tokens.json" && fail "the list of phones holds the value pairing is proved with"
+run "writefile('$T/tok', hub.mint_token('New', '192.168.1.50'));"; NEW=$(cat "$T/tok")
+rm "$T/etc/shadow"
+want "the password entry cannot be read" "$(run "hub.password_tick(); print(hub.token_ok('$NEW'), ' ', length(hub.phones()));")" "true 3"
+shadow "$HASH"
+want "the same password" "$(run "hub.password_tick(); print(hub.token_ok('$NEW'), ' ', length(hub.phones()));")" "true 3"
+[ -e "$M/alerts.jsonl" ] && fail "an alert although nothing changed"
+shadow '$5$anothersalt$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'
+want "another password, at once" "$(run "print(hub.token_ok('$A'), ' ', hub.token_ok('$NEW'));")" "false false"
+want "another password, the list" "$(run "hub.password_tick(); hub.password_tick(); print(length(hub.phones()), ' ', length(hub.push_targets()));")" "0 0"
+[ "$(grep -c 'Phones were unpaired.*Old, Older, New' "$M/alerts.jsonl")" = 1 ] || fail "alert about unpaired phones: $(cat "$M/alerts.jsonl")"
+want "paired again under the new password" "$(run "let t = hub.mint_token('New', '192.168.1.50'); hub.password_tick(); print(hub.token_ok(t));")" true
+shadow "$HASH"
+
 # ---- the API: access keys and passwords only over https
 TOK=$(printf %064d 5)
 echo "{ \"$(printf %s "$TOK" | sha256sum | cut -c1-64)\": { \"name\": \"Phone\", \"created\": 1 } }" > "$M/tokens.json"

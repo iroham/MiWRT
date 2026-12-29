@@ -1493,16 +1493,48 @@ function random_token() {
 	return hexenc(raw);
 }
 
+/* A mark of the administrator password a phone was paired under. Another password is another mark, and the
+   phone's key is no longer good. Not the bare hash of the entry: that is what pairing is proved with.
+   Null when the entry cannot be read, which then changes nothing. */
+function password_mark() {
+	for (let line in split(readfile('/etc/shadow') ?? '', '\n')) {
+		let f = split(line, ':');
+		if (f[0] == 'root' && length(f) > 1) return digest.sha256(`miwrt-phone|${f[1]}`);
+	}
+	return null;
+}
+
 export function token_ok(tok) {
 	if (type(tok) != 'string' || !match(tok, /^[0-9a-f]{64}$/s)) return false;
-	return (digest.sha256(tok) in load(TOKENS, {}));
+	let v = load(TOKENS, {})[digest.sha256(tok)];
+	if (!v) return false;
+	let mark = v.pw ? password_mark() : null;
+	return !mark || mark == v.pw;
+};
+
+/* On every pass: phones paired under an earlier administrator password are taken off the list. A key
+   from before there were marks gets the present one, so an update unpairs nobody. */
+export function password_tick() {
+	locked(() => {
+		let mark = password_mark(), all = load(TOKENS, {}), names = [], changed = false;
+		if (!mark || type(all) != 'object') return;
+		for (let h in keys(all)) {
+			if (all[h].pw == mark) continue;
+			changed = true;
+			if (!all[h].pw) all[h].pw = mark;
+			else { push(names, all[h].name); delete all[h]; }
+		}
+		if (!changed) return;
+		save_private(TOKENS, all);
+		if (length(names)) add_alert('router', 'Phones were unpaired', `The administrator password was changed, so these have to pair again: ${join(', ', names)}.`, 'warning');
+	});
 };
 
 export function mint_token(name, ip) {
 	let tok = random_token();
 	locked(() => {
 		let all = load(TOKENS, {});
-		all[digest.sha256(tok)] = { name: replace(substr(name ?? 'iPhone', 0, 40), /[^ -~]/gs, '?'), created: time(), ip };
+		all[digest.sha256(tok)] = { name: replace(substr(name ?? 'iPhone', 0, 40), /[^ -~]/gs, '?'), created: time(), ip, pw: password_mark() };
 		save_private(TOKENS, all);
 	});
 	return tok;
