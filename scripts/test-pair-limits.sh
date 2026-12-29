@@ -130,6 +130,12 @@ shadow '$5$anothersalt$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'
 want "another password, at once" "$(run "print(hub.token_ok('$A'), ' ', hub.token_ok('$NEW'));")" "false false"
 want "another password, the list" "$(run "hub.password_tick(); hub.password_tick(); print(length(hub.phones()), ' ', length(hub.push_targets()));")" "0 0"
 [ "$(grep -c 'Phones were unpaired.*Old, Older, New' "$M/alerts.jsonl")" = 1 ] || fail "alert about unpaired phones: $(cat "$M/alerts.jsonl")"
+# the password changes while a pairing proved with the old one is being answered: the key is the old one's
+shadow "$HASH"; run "let s = hub.pair_start('192.168.1.50'); writefile('$T/s', s.sid + ' ' + s.nonce + '\n');"; read -r SID NONCE < "$T/s"
+REAL=$(command -v openssl); P=$(proof "$NONCE" "$N")
+printf '#!/bin/sh\necho "root:\$5\$other\$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ:1:0:99999:7:::" > "%s"\nexec "%s" "$@"\n' "$T/etc/shadow" "$REAL" > "$T/bin/openssl"; chmod +x "$T/bin/openssl"
+want "a change in the middle of a pairing" "$(run "let r = hub.pair_finish({ sid: '$SID', nonce: N, proof: '$P', name: 'Late' }, '192.168.1.50'); print(r.code, ' ', hub.token_ok(r.token));")" "200 false"
+rm "$T/bin/openssl"; hash -r
 want "paired again under the new password" "$(run "let t = hub.mint_token('New', '192.168.1.50'); hub.password_tick(); print(hub.token_ok(t));")" true
 shadow "$HASH"
 

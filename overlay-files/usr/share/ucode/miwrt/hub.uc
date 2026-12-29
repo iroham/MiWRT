@@ -89,7 +89,7 @@ export function save(path, obj) {
 };
 
 export function save_private(path, obj) {
-	replace_file(path, sprintf('%J', obj), true);
+	return replace_file(path, sprintf('%J', obj), true);
 };
 
 const MAX_DEVICES = 600;
@@ -1496,10 +1496,14 @@ function random_token() {
 /* A mark of the administrator password a phone was paired under. Another password is another mark, and the
    phone's key is no longer good. Not the bare hash of the entry: that is what pairing is proved with.
    Null when the entry cannot be read, which then changes nothing. */
+function mark_of(entry) {
+	return digest.sha256(`miwrt-phone|${entry}`);
+}
+
 function password_mark() {
 	for (let line in split(readfile('/etc/shadow') ?? '', '\n')) {
 		let f = split(line, ':');
-		if (f[0] == 'root' && length(f) > 1) return digest.sha256(`miwrt-phone|${f[1]}`);
+		if (f[0] == 'root' && length(f) > 1) return mark_of(f[1]);
 	}
 	return null;
 }
@@ -1525,16 +1529,17 @@ export function password_tick() {
 			else { push(names, all[h].name); delete all[h]; }
 		}
 		if (!changed) return;
-		save_private(TOKENS, all);
-		if (length(names)) add_alert('router', 'Phones were unpaired', `The administrator password was changed, so these have to pair again: ${join(', ', names)}.`, 'warning');
+		// no room to write: the keys are refused all the same, and a later pass clears the list and tells
+		if (save_private(TOKENS, all) && length(names)) add_alert('router', 'Phones were unpaired', `The administrator password was set again, so these have to pair again: ${join(', ', names)}.`, 'warning');
 	});
 };
 
-export function mint_token(name, ip) {
+/* mark: of the password the pairing was proved with, else of the present one. */
+export function mint_token(name, ip, mark) {
 	let tok = random_token();
 	locked(() => {
 		let all = load(TOKENS, {});
-		all[digest.sha256(tok)] = { name: replace(substr(name ?? 'iPhone', 0, 40), /[^ -~]/gs, '?'), created: time(), ip, pw: password_mark() };
+		all[digest.sha256(tok)] = { name: replace(substr(name ?? 'iPhone', 0, 40), /[^ -~]/gs, '?'), created: time(), ip, pw: mark ?? password_mark() };
 		save_private(TOKENS, all);
 	});
 	return tok;
@@ -1766,6 +1771,6 @@ export function pair_finish(b, ip) {
 			return WRONG;
 		}
 		add_alert('router', 'A phone was paired', `${substr(b.name ?? 'iPhone', 0, 40)} from ${ip}.`, 'warning');
-		return { code: 200, token: mint_token(b.name, ip), proof: hmac_sha256(key, `miwrt-pair-r|${b.nonce}|${s.nonce}|${fp}`) };
+		return { code: 200, token: mint_token(b.name, ip, mark_of(h)), proof: hmac_sha256(key, `miwrt-pair-r|${b.nonce}|${s.nonce}|${fp}`) };
 	});
 };
